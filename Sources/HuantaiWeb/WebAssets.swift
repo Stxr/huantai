@@ -109,6 +109,12 @@ enum WebAssets {
         .agy-group-header { display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12px; }
         .agy-group-header strong { font-weight:600; }
         .agy-group-header .agy-weekly-value { margin-left:auto; font-weight:650; font-variant-numeric:tabular-nums; }
+        .agy-five-hour { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+        .agy-five-hour-label { font-weight:600; }
+        .agy-five-hour-track { flex:1; height:5px; background:var(--chip); border-radius:999px; overflow:hidden; }
+        .agy-five-hour-fill { display:block; height:100%; border-radius:999px; }
+        .agy-five-hour-meta { white-space:nowrap; }
+        .agy-five-hour-meta strong { font-weight:600; color:var(--text); }
         .quota-values { display:flex; flex-direction:column; gap:2px; align-items:flex-end; }
         #today-reference { font-size:11px; font-variant-numeric:tabular-nums; }
         #today-reference.available { color:var(--green); }
@@ -298,12 +304,6 @@ enum WebAssets {
             const header = create('div', 'agy-group-header');
             const displayName = group.id === 'gemini' ? 'Gemini' : group.id === 'claude-gpt' ? 'Claude & GPT' : (group.name || group.id);
             header.appendChild(create('strong', null, displayName));
-            if (group.fiveHour && Number.isFinite(group.fiveHour.usedPercent)) {
-              const rem5h = 100 - clamp(group.fiveHour.usedPercent);
-              const pill = create('span', 'chip', `5h ${Math.round(rem5h)}%`);
-              pill.title = `5 小时窗口剩余 ${percent(rem5h)}，重置：${HuantaiViewModel.fullTimestamp(group.fiveHour.resetsAt)}`;
-              header.appendChild(pill);
-            }
             const weekly = group.weekly;
             const connected = weekly && Number.isFinite(weekly.usedPercent);
             const remaining = connected ? 100 - clamp(weekly.usedPercent) : 0;
@@ -340,6 +340,34 @@ enum WebAssets {
             notes.appendChild(refSpan);
             notes.appendChild(create('span', 'muted', HuantaiViewModel.resetDate(weekly?.resetsAt)));
             box.appendChild(notes);
+
+            if (group.fiveHour && Number.isFinite(group.fiveHour.usedPercent)) {
+              const rem5h = 100 - clamp(group.fiveHour.usedPercent);
+              const row = create('div', 'agy-five-hour');
+              row.title = `5 小时窗口剩余 ${percent(rem5h)}，重置：${HuantaiViewModel.fullTimestamp(group.fiveHour.resetsAt)}`;
+              row.appendChild(create('span', 'agy-five-hour-label', '5h'));
+              const track = create('div', 'agy-five-hour-track');
+              const fill = create('span', 'agy-five-hour-fill');
+              fill.style.width = `${rem5h}%`;
+              fill.style.background = rem5h < 15 ? 'var(--red)' : rem5h < 35 ? '#f59e0b' : 'var(--green)';
+              track.appendChild(fill);
+              row.appendChild(track);
+              const resetStamp = Date.parse(group.fiveHour.resetsAt || '');
+              let resetLabel = '待更新';
+              if (Number.isFinite(resetStamp)) {
+                if (resetStamp <= Date.now()) resetLabel = '等待刷新';
+                else {
+                  const d = new Date(resetStamp), pad = v => String(v).padStart(2, '0');
+                  resetLabel = `${pad(d.getHours())}:${pad(d.getMinutes())} 重置`;
+                }
+              }
+              const meta = create('span', 'agy-five-hour-meta');
+              const pct = create('strong', null, `${Math.round(rem5h)}%`);
+              if (rem5h < 15) pct.style.color = 'var(--red)';
+              meta.append(pct, ` · ${resetLabel}`);
+              row.appendChild(meta);
+              box.appendChild(row);
+            }
             fragment.appendChild(box);
           });
           panel.replaceChildren(fragment);

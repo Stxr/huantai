@@ -139,18 +139,6 @@ struct QuotaSummaryView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(group.displayName)
                     .font(.system(size: 11, weight: .semibold))
-                if let fiveHour = group.fiveHour {
-                    Text("5h \(percent(remaining(fiveHour.usedPercent)))")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(.quaternary, in: Capsule())
-                        .help(
-                            "5 小时窗口剩余 \(dailyPercent(remaining(fiveHour.usedPercent)))，\(UsageDate.shortResetTimeText(resetsAt: fiveHour.resetsAt))"
-                        )
-                }
                 Spacer(minLength: 4)
                 if let window = group.weekly {
                     Text("周剩余 \(percent(remaining(window.usedPercent)))")
@@ -175,7 +163,47 @@ struct QuotaSummaryView: View {
             }
             .font(.system(size: 10))
             .foregroundStyle(.secondary)
+            if let fiveHour = group.fiveHour {
+                fiveHourMiniRow(fiveHour)
+            }
         }
+    }
+
+    private func fiveHourMiniRow(_ window: UsageWindow) -> some View {
+        let left = remaining(window.usedPercent)
+        let resetLabel =
+            window.resetsAt > Date()
+            ? UsageDate.shortResetTimeText(resetsAt: window.resetsAt) : "等待刷新"
+        let barColor: Color = left < 15 ? .red : left < 35 ? .orange : .green
+        return HStack(alignment: .center, spacing: 7) {
+            Text("5h")
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule()
+                        .fill(barColor.opacity(0.85))
+                        .frame(width: max(0, width * bounded(left)))
+                }
+            }
+            .frame(height: 4.5)
+            HStack(spacing: 4) {
+                Text(percent(left))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(left < 15 ? Color.red : .primary.opacity(0.85))
+                Text("·")
+                    .foregroundStyle(.tertiary)
+                Text(resetLabel)
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 9.5))
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.top, 1)
+        .help("5 小时窗口剩余 \(dailyPercent(left))，\(UsageDate.shortResetTimeText(resetsAt: window.resetsAt))")
     }
 
     private func weeklyBar(window: UsageWindow?, projection: UsageProjection, height: CGFloat) -> some View {
