@@ -110,6 +110,25 @@ test('publishes private discovery, syncs workspaces/agents, and opens worktree &
     assert.equal(agents.agents.length, 1)
     assert.equal(agents.agents[0].terminalId, 'term_42')
 
+    const readyEvent = JSON.parse(fs.readFileSync(path.join(bridgeDir, 'events.json'), 'utf8')) as {
+      event: string
+    }
+    assert.ok(['bridge.ready', 'workspace.changed'].includes(readyEvent.event))
+
+    await mounted.emit('agent.status.changed', {
+      workspaceId: 'repo1::/tmp/demo/wt',
+      paneKey: 'pane-1',
+      state: 'done',
+      receivedAt: Date.now(),
+      sessionId: '019f0000-0000-7000-8000-000000000001'
+    })
+    const statusEvent = JSON.parse(fs.readFileSync(path.join(bridgeDir, 'events.json'), 'utf8')) as {
+      event: string
+      detail?: { state?: string }
+    }
+    assert.equal(statusEvent.event, 'agent.status.changed')
+    assert.equal(statusEvent.detail?.state, 'done')
+
     // Reject missing token
     const unauth = await postBridge(discovery.endpoint, null, {})
     assert.equal(unauth.status, 401)

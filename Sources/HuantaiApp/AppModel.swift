@@ -79,6 +79,8 @@ final class AppModel: ObservableObject {
     private var server: LocalWebServer?
     private var timer: Timer?
     private var usageTimer: Timer?
+    private var orcaWatcher: OrcaActivityWatcher?
+    private var pendingOrcaRefresh = false
     private var usageRefreshing = false
     private let servicesEnabled: Bool
 
@@ -94,8 +96,9 @@ final class AppModel: ObservableObject {
         self.openSource = openSource
         self.store = store
         if startServices {
-            snapshot = IndexSnapshot(
-                sessions: [], usage: store.cachedUsage(), sources: [], updatedAt: Date())
+            snapshot =
+                store.cachedSnapshot()
+                ?? IndexSnapshot(sessions: [], usage: store.cachedUsage(), sources: [], updatedAt: Date())
         }
         feishuBot = FeishuBotManager(
             store: store,
@@ -156,6 +159,11 @@ final class AppModel: ObservableObject {
         }
         servicesEnabled = startServices
         guard startServices else { return }
+        let watcher = OrcaActivityWatcher { [weak self] in
+            DispatchQueue.main.async { self?.refreshOrca() }
+        }
+        orcaWatcher = watcher
+        updateOrcaWatcher(configuration: initialSourceConfiguration)
         refresh()
         if !isTestEnvironment { refreshUsage() }
         queue.async { [weak self] in
@@ -301,6 +309,7 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.sourceConfiguration = configuration
                     self.taskHook.updateSources(self.taskHookSources)
+                    self.updateOrcaWatcher(configuration: configuration)
                 }
                 let snapshot = try self.store.refresh()
                 DispatchQueue.main.async {
@@ -312,6 +321,7 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.sourceConfiguration = (try? self.store.configuration()) ?? self.sourceConfiguration
                     self.taskHook.updateSources(self.taskHookSources)
+                    self.updateOrcaWatcher(configuration: self.sourceConfiguration)
                     self.notice = "来源设置保存或刷新失败：\(error.localizedDescription)"
                     self.savingSourceConfiguration = false
                 }
@@ -375,6 +385,19 @@ final class AppModel: ObservableObject {
     deinit {
         timer?.invalidate()
         usageTimer?.invalidate()
+        orcaWatcher?.stop()
+    }
+
+    private func updateOrcaWatcher(configuration: StoreConfiguration) {
+        guard servicesEnabled else { return }
+        if configuration.orcaEnabled {
+            let root =
+                configuration.orcaHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? store.orcaDirectory
+            orcaWatcher?.update(root: root)
+        } else {
+            orcaWatcher?.update(root: nil)
+        }
     }
 
     func refreshUsage() {
@@ -414,14 +437,47 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.snapshot = result
                     self.refreshing = false
+                    self.drainPendingOrcaRefresh()
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.notice = error.localizedDescription
                     self.refreshing = false
+                    self.drainPendingOrcaRefresh()
                 }
             }
         }
+    }
+
+    func refreshOrca() {
+        guard servicesEnabled, sourceConfiguration.orcaEnabled else { return }
+        guard !refreshing else {
+            pendingOrcaRefresh = true
+            return
+        }
+        refreshing = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try self.store.refreshOrcaOnly()
+                DispatchQueue.main.async {
+                    self.snapshot = result
+                    self.refreshing = false
+                    self.drainPendingOrcaRefresh()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.refreshing = false
+                    self.drainPendingOrcaRefresh()
+                }
+            }
+        }
+    }
+
+    private func drainPendingOrcaRefresh() {
+        guard pendingOrcaRefresh else { return }
+        pendingOrcaRefresh = false
+        refreshOrca()
     }
 
     func toggleFavorite(_ session: SessionRecord) {

@@ -69,6 +69,97 @@ public final class SessionStore: @unchecked Sendable {
         return try refresh()
     }
 
+    /// Fast path triggered by Orca file/hook events: updates only Orca sessions and Codex-in-Orca routing.
+    public func refreshOrcaOnly() throws -> IndexSnapshot {
+        let started = ProcessInfo.processInfo.systemUptime
+        var needsFullRefresh = false
+        let updated: IndexSnapshot? = try withStoreLock {
+            let configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
+            guard configuration.orcaEnabled, var snapshot = try load(IndexSnapshot.self, name: "index.json")
+            else {
+                needsFullRefresh = true
+                return nil
+            }
+            let preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
+            var diagnostics = ScanDiagnostics()
+            let root = orcaRoot(configuration)
+            let result = try orcaScanner.scan(home: root, diagnostics: &diagnostics)
+            var mergedOrcaIDs = Set<String>()
+            for index in snapshot.sessions.indices
+            where !snapshot.sessions[index].id.hasPrefix("remote:")
+                && !snapshot.sessions[index].id.hasPrefix("orca:")
+                && snapshot.sessions[index].source != "DeepSeek Harness"
+                && snapshot.sessions[index].source != "Botmux"
+            {
+                let id = snapshot.sessions[index].id
+                if let assoc = result.codexAssociations[id] {
+                    snapshot.sessions[index].source = "Orca"
+                    snapshot.sessions[index].openURL =
+                        preferences.openMappings[id]
+                        .flatMap { validatedMapping($0, configuration: configuration) }
+                        ?? assoc.openURL
+                    snapshot.sessions[index].openUnavailableReason = nil
+                    if let replyAt = assoc.lastAIReplyAt,
+                        snapshot.sessions[index].lastAIReplyAt.map({ replyAt > $0 }) ?? true
+                    {
+                        snapshot.sessions[index].lastAIReplyAt = replyAt
+                        if let preview = assoc.lastAIReplyPreview {
+                            snapshot.sessions[index].lastAIReplyPreview = preview
+                        }
+                    }
+                    if snapshot.sessions[index].title.hasPrefix("未命名会话"), let title = assoc.title {
+                        snapshot.sessions[index].title = title
+                    }
+                    if snapshot.sessions[index].cwd.isEmpty, let cwd = assoc.cwd {
+                        snapshot.sessions[index].cwd = cwd
+                    }
+                    mergedOrcaIDs.insert("orca:" + assoc.orcaSessionID)
+                } else if snapshot.sessions[index].source == "Orca" {
+                    // Tab was closed in Orca; revert local Codex thread back to Codex routing.
+                    snapshot.sessions[index].source = "Codex"
+                    snapshot.sessions[index].openURL =
+                        preferences.openMappings[id]
+                        .flatMap { validatedMapping($0, configuration: configuration) }
+                        ?? SourceOpening.codexURL(sessionID: id)
+                    snapshot.sessions[index].openUnavailableReason =
+                        snapshot.sessions[index].openURL == nil
+                        ? "尚无已核验的来源链接，可显式配置映射" : nil
+                }
+            }
+            snapshot.sessions.removeAll { $0.id.hasPrefix("orca:") }
+            for var session in result.sessions where !mergedOrcaIDs.contains(session.id) {
+                session.isFavorite = preferences.favorites.contains(session.id)
+                session.isCompleted = preferences.completed.contains(session.id)
+                session.openURL = orcaOpenURL(
+                    for: session, mapping: preferences.openMappings[session.id],
+                    configuration: configuration)
+                session.openUnavailableReason = nil
+                snapshot.sessions.append(session)
+            }
+            snapshot.sessions.sort(by: SessionRecord.aiReplyOrder)
+            let bridgeSuffix = result.bridgeReady ? " · 桥接已就绪" : " · CLI 回退"
+            let detail =
+                result.unreadable == 0
+                ? "已连接（只读）；\(result.sessions.count) 个会话" + bridgeSuffix
+                : "已读取 \(result.sessions.count) 个会话；\(result.unreadable) 个记录不可读" + bridgeSuffix
+            let status = SourceStatus(id: "orca", name: "本机 Orca", status: detail)
+            if let sourceIndex = snapshot.sources.firstIndex(where: { $0.id == "orca" }) {
+                snapshot.sources[sourceIndex] = status
+            } else {
+                snapshot.sources.append(status)
+            }
+            snapshot.updatedAt = Date()
+            diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            snapshot.scan = diagnostics
+            try save(snapshot, name: "index.json")
+            snapshot.scan?.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            decodedFiles["index.json"]?.value = snapshot
+            return snapshot
+        }
+        if needsFullRefresh { return try refresh() }
+        return try updated ?? refresh()
+    }
+
     public func refresh() throws -> IndexSnapshot {
         let started = ProcessInfo.processInfo.systemUptime
         return try withStoreLock {
@@ -569,6 +660,15 @@ public final class SessionStore: @unchecked Sendable {
         }
         snapshot.sources.removeAll { source in targets.contains { source.id == "remote-" + $0.id } }
         try save(snapshot, name: "index.json")
+    }
+
+    /// Returns the last persisted index snapshot without triggering a synchronous full scan.
+    public func cachedSnapshot() -> IndexSnapshot? {
+        try? withStoreLock {
+            guard var snapshot = try load(IndexSnapshot.self, name: "index.json") else { return nil }
+            snapshot.usage = try loadUsageFile() ?? snapshot.usage
+            return snapshot
+        }
     }
 
     public func cachedUsage() -> UsageSummary {

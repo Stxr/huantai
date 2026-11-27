@@ -28,8 +28,10 @@ final class OrcaScanner {
     private struct ScanStamp: Equatable {
         var db: FileStamp
         var wal: FileStamp?
+        var shm: FileStamp?
         var workspaces: FileStamp?
         var agents: FileStamp?
+        var events: FileStamp?
     }
     private struct WorkspaceEntry: Decodable {
         var id: String
@@ -77,14 +79,17 @@ final class OrcaScanner {
         let bridgeDir = root.appendingPathComponent("huantai-bridge", isDirectory: true)
         let workspacesURL = bridgeDir.appendingPathComponent("workspaces.json")
         let agentsURL = bridgeDir.appendingPathComponent("agents.json")
+        let eventsURL = bridgeDir.appendingPathComponent("events.json")
         guard let dbStamp = fileStamp(dbURL) else {
             throw HuantaiError.sourceUnavailable("Orca 会话数据库不可读")
         }
         let stamp = ScanStamp(
             db: dbStamp,
             wal: fileStamp(root.appendingPathComponent("agent-session-domain.db-wal")),
+            shm: fileStamp(root.appendingPathComponent("agent-session-domain.db-shm")),
             workspaces: fileStamp(workspacesURL),
-            agents: fileStamp(agentsURL))
+            agents: fileStamp(agentsURL),
+            events: fileStamp(eventsURL))
         let bridgeReady = OrcaBridgeDiscovery.isReady(in: root.path)
         if cachedRoot == root.path, cachedStamp == stamp, var cached = cachedResult {
             cached.bridgeReady = bridgeReady
@@ -294,7 +299,6 @@ final class OrcaScanner {
         }
 
         diagnostics.fullReadFiles += 1
-        diagnostics.bytesRead += dbStamp.size
         let result = OrcaScanResult(
             sessions: sessions, codexAssociations: codexAssociations,
             unreadable: unreadable, bridgeReady: bridgeReady)

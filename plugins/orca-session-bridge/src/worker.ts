@@ -197,14 +197,32 @@ async function syncMetadata(orca: OrcaWorkerApi, state: BridgeState): Promise<vo
   }
 }
 
-function scheduleSync(orca: OrcaWorkerApi, state: BridgeState): void {
+function publishEventSignal(state: BridgeState, event: string, detail?: Record<string, unknown>): void {
+  try {
+    writeAtomicPrivateJSON(state.bridgeDir, 'events.json', {
+      event,
+      at: Date.now(),
+      ...(detail ? { detail } : {})
+    })
+  } catch {
+    // Non-fatal wakeup hint.
+  }
+}
+
+function scheduleSync(
+  orca: OrcaWorkerApi,
+  state: BridgeState,
+  event: string,
+  detail?: Record<string, unknown>
+): void {
+  publishEventSignal(state, event, detail)
   if (state.syncTimer) clearTimeout(state.syncTimer)
   state.syncTimer = setTimeout(() => {
     state.syncTimer = null
     if (activeState === state) {
       void syncMetadata(orca, state)
     }
-  }, 400)
+  }, 250)
 }
 
 function rememberResult(
@@ -403,11 +421,26 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   await syncMetadata(orca, state)
+  publishEventSignal(state, 'bridge.ready')
 
-  orca.events.on('workspace.created', () => scheduleSync(orca, state))
-  orca.events.on('workspace.removed', () => scheduleSync(orca, state))
-  orca.events.on('workspace.changed', () => scheduleSync(orca, state))
-  orca.events.on('agent.status.changed', () => scheduleSync(orca, state))
+  orca.events.on('workspace.created', (payload) =>
+    scheduleSync(orca, state, 'workspace.created', { workspaceId: payload.workspaceId })
+  )
+  orca.events.on('workspace.removed', (payload) =>
+    scheduleSync(orca, state, 'workspace.removed', { workspaceId: payload.workspaceId })
+  )
+  orca.events.on('workspace.changed', (payload) =>
+    scheduleSync(orca, state, 'workspace.changed', {
+      workspaceId: payload.context?.workspaceId ?? null
+    })
+  )
+  orca.events.on('agent.status.changed', (payload) =>
+    scheduleSync(orca, state, 'agent.status.changed', {
+      workspaceId: payload.workspaceId,
+      sessionId: payload.sessionId ?? null,
+      state: payload.state
+    })
+  )
 
   orca.commands.register('huantai.bridgeStatus', async () => {
     await syncMetadata(orca, state)

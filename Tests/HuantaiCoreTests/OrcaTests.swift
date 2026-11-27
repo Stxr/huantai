@@ -251,5 +251,33 @@ final class OrcaTests: XCTestCase {
         let reverted = try XCTUnwrap(disabledSnapshot.sessions.first(where: { $0.id == sharedThreadID }))
         XCTAssertEqual(reverted.source, "Codex")
         XCTAssertEqual(reverted.openURL, SourceOpening.codexURL(sessionID: sharedThreadID))
+
+        // Re-enable Orca, verify cachedSnapshot() and fast refreshOrcaOnly() pick up new replies
+        // and revert closed Orca tabs without re-scanning Codex.
+        try store.setSessionSource(.orca, enabled: true)
+        _ = try store.refresh()
+        XCTAssertEqual(store.cachedSnapshot()?.sessions.count, 3)
+
+        var updateDB: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_open(orcaDir.appendingPathComponent("agent-session-domain.db").path, &updateDB),
+            SQLITE_OK)
+        let uHandle = try XCTUnwrap(updateDB)
+        let updatedAgyJSON = """
+            {"schemaVersion":2,"sessionId":"orca-agy-only","location":{"workspaceId":"repo1::/tmp/agy","workspaceKind":"git-worktree"},"provider":"antigravity","conversationName":"仅 Orca 会话","lastTurn":{"state":"settled","at":1795700999000,"reply":"即时新回复"}}
+            """
+        exec(
+            uHandle,
+            "UPDATE agent_session_records SET record_json = '\(updatedAgyJSON)' WHERE session_id = 'orca-agy-only';"
+        )
+        exec(uHandle, "DELETE FROM agent_session_tabs WHERE session_id = 'orca-shared-1';")
+        sqlite3_close(uHandle)
+
+        let fast = try store.refreshOrcaOnly()
+        let updatedAgy = try XCTUnwrap(fast.sessions.first(where: { $0.id == "orca:orca-agy-only" }))
+        XCTAssertEqual(updatedAgy.lastAIReplyPreview, "即时新回复")
+        let closedShared = try XCTUnwrap(fast.sessions.first(where: { $0.id == sharedThreadID }))
+        XCTAssertEqual(closedShared.source, "Codex")
+        XCTAssertEqual(closedShared.openURL, SourceOpening.codexURL(sessionID: sharedThreadID))
     }
 }
