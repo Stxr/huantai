@@ -238,6 +238,30 @@ final class WebViewModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(rows["额度读取时间"]).contains("定时读取"))
         XCTAssertEqual(rows["可用重置次数"], "2 次（账户接口）")
         XCTAssertEqual(rows["重置卡有效期"], "明细未提供")
+        XCTAssertEqual(rows["AGY 额度接口"], "未连接")
+    }
+
+    func testAgyConnectionRowsExposeLiveStatusAndGroups() throws {
+        let js = try context()
+        let result = try call(
+            "usageConnectionRows", in: js,
+            arguments: [
+                [
+                    "agy": [
+                        "source": "agy-cli", "status": "AGY CLI 实时读取",
+                        "observedAt": "2026-11-27T03:48:00.000Z",
+                        "groups": [
+                            ["id": "gemini", "name": "Gemini Models"],
+                            ["id": "claude-gpt", "name": "Claude and GPT models"],
+                        ],
+                    ]
+                ]
+            ])
+        let rows = Dictionary(
+            uniqueKeysWithValues: try XCTUnwrap(result.toArray() as? [[String]]).map { ($0[0], $0[1]) })
+        XCTAssertEqual(rows["AGY 额度接口"], "AGY CLI（现有授权，只读）")
+        XCTAssertTrue(try XCTUnwrap(rows["AGY 读取时间"]).contains("定时读取"))
+        XCTAssertEqual(rows["AGY 模型组"], "Gemini Models / Claude and GPT models")
     }
 
     func testResetDateAndCardRowsKeepMissingMetadataAndCountIndependent() throws {

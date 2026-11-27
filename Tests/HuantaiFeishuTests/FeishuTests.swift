@@ -201,6 +201,39 @@ final class FeishuTests: XCTestCase {
         XCTAssertEqual(FeishuDashboardCard.escape("<at id=all>*[a]"), "&lt;at id=all&gt;\\*\\[a\\]")
     }
 
+    func testCardIncludesAgyQuotaGroupsWhenPresent() throws {
+        let (root, _, binding) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var withAgy = snapshot()
+        withAgy.usage.agy = AgyUsageSummary(
+            groups: [
+                AgyUsageGroup(
+                    id: "gemini", name: "Gemini Models",
+                    weekly: UsageWindow(
+                        usedPercent: 13, windowDurationMins: 10080,
+                        resetsAt: now.addingTimeInterval(6 * 86400)),
+                    fiveHour: UsageWindow(
+                        usedPercent: 7, windowDurationMins: 300,
+                        resetsAt: now.addingTimeInterval(3600))),
+                AgyUsageGroup(
+                    id: "claude-gpt", name: "Claude and GPT models",
+                    weekly: UsageWindow(
+                        usedPercent: 66, windowDurationMins: 10080,
+                        resetsAt: now.addingTimeInterval(4 * 86400)),
+                    fiveHour: UsageWindow(
+                        usedPercent: 33, windowDurationMins: 300,
+                        resetsAt: now.addingTimeInterval(3600))),
+            ],
+            observedAt: now, status: "AGY CLI 实时读取", source: "agy-cli")
+        let card = try FeishuDashboardCard.json(snapshot: withAgy, binding: binding, now: now)
+        let text = String(decoding: card, as: UTF8.self)
+        XCTAssertTrue(text.contains("AGY · Gemini"))
+        XCTAssertTrue(text.contains("周剩余 87%"))
+        XCTAssertTrue(text.contains("5h 剩余 93%"))
+        XCTAssertTrue(text.contains("AGY · Claude &amp; GPT"))
+        XCTAssertTrue(text.contains("周剩余 34%"))
+    }
+
     func testSingleListenerLockIsReleasedAndFilterChangesDoNotReplaceBinding() throws {
         let (root, config, binding) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

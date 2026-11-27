@@ -98,6 +98,9 @@ extension WebAssets {
             const resetCount = Number.isInteger(usage.resetCount) && usage.resetCount >= 0;
             const duration = weekly && Number.isInteger(weekly.windowDurationMins) && weekly.windowDurationMins > 0 ? weekly.windowDurationMins : null;
             const live = usage.source === 'codex-app-server';
+            const agy = usage.agy;
+            const agyLive = agy && agy.source === 'agy-cli';
+            const agyGroups = Array.isArray(agy?.groups) ? agy.groups : [];
             return [
               ['账户接口',live ? 'Codex app-server（现有授权，只读）' : '未连接'],
               ['周用量来源',connected ? (usage.status || '离线快照') : '未连接周用量来源'],
@@ -106,6 +109,9 @@ extension WebAssets {
               ['窗口重置点',connected ? fullTimestamp(weekly.resetsAt) : '未连接'],
               ['可用重置次数',resetCount ? `${usage.resetCount} 次（${live ? '账户接口' : '已导入快照'}）` : '未连接'],
               ['重置卡有效期',Array.isArray(usage.resetCredits) ? '账户接口提供的可用卡明细；可能不完整' : '明细未提供'],
+              ['AGY 额度接口',agyLive ? 'AGY CLI（现有授权，只读）' : (agy?.status || '未连接')],
+              ['AGY 读取时间',dateValue(agy?.observedAt) === null ? '尚无读取记录' : `${fullTimestamp(agy.observedAt)}${agyLive ? '（定时读取）' : ''}`],
+              ['AGY 模型组',agyGroups.length ? agyGroups.map(group => group.name).join(' / ') : '未连接'],
               ['参考预算','用户自定参考节奏，非官方日限额'],
             ];
           }

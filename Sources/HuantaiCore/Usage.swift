@@ -11,6 +11,11 @@ public enum UsageDate {
         return format(resetsAt, pattern: "MM-dd(EEE) HH:mm 重置", timeZone: timeZone)
     }
 
+    public static func shortResetTimeText(resetsAt: Date?, timeZone: TimeZone = .current) -> String {
+        guard let resetsAt, resetsAt.timeIntervalSince1970.isFinite else { return "待更新" }
+        return format(resetsAt, pattern: "HH:mm", timeZone: timeZone) + " 重置"
+    }
+
     public static func creditExpiryText(_ credit: ResetCreditExpiry, timeZone: TimeZone = .current) -> String
     {
         guard credit.expirationKnown else { return "有效期未知" }

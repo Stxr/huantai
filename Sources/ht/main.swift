@@ -206,7 +206,14 @@ func run() throws {
                 throw HuantaiError.invalidConfiguration("用法：ht usage refresh [--json]")
             }
             let usage = try store.refreshUsage()
-            if json { try writeJSON(usage) } else { print(usage.status) }
+            if json {
+                try writeJSON(usage)
+            } else {
+                print("Codex：\(usage.status)")
+                if let agy = usage.agy {
+                    print("AGY：\(agy.status)")
+                }
+            }
         } else if args.first == "import" {
             guard args.count == 2 else {
                 throw HuantaiError.invalidConfiguration("用法：ht usage import <官方 JSON 快照文件>")
@@ -220,7 +227,7 @@ func run() throws {
             if json {
                 try writeJSON(usage)
             } else {
-                print(usage.status)
+                print("Codex：\(usage.status)")
                 if let window = usage.weekly {
                     print(
                         "周窗口已用 \(String(format: "%.1f", window.usedPercent))%；\(UsageDate.resetText(resetsAt: window.resetsAt))"
@@ -241,6 +248,30 @@ func run() throws {
                         print("第\(index + 1)张 · \(UsageDate.creditExpiryText(credit))")
                     }
                     if credits.count < count { print("另有 \(count - credits.count) 张，明细暂未返回") }
+                }
+                if let agy = usage.agy {
+                    print("AGY：\(agy.status)")
+                    for group in agy.groups {
+                        var parts: [String] = []
+                        if let weekly = group.weekly {
+                            let remaining = max(0, min(100, 100 - weekly.usedPercent))
+                            let projection = UsageProjection.calculate(window: weekly)
+                            var weeklyText =
+                                "周剩余 \(String(format: "%.1f", remaining))%（\(UsageDate.resetText(resetsAt: weekly.resetsAt))）"
+                            if let today = projection.todayReferenceRemainingPercent {
+                                let label = today < 0 ? "今日超出" : "今日参考剩余"
+                                weeklyText += "，\(label) \(String(format: "%.1f", abs(today)))%"
+                            }
+                            parts.append(weeklyText)
+                        }
+                        if let fiveHour = group.fiveHour {
+                            let remaining = max(0, min(100, 100 - fiveHour.usedPercent))
+                            parts.append(
+                                "5h 剩余 \(String(format: "%.1f", remaining))%（\(UsageDate.shortResetTimeText(resetsAt: fiveHour.resetsAt))）"
+                            )
+                        }
+                        print("  \(group.displayName)：\(parts.isEmpty ? "暂无窗口数据" : parts.joined(separator: "；"))")
+                    }
                 }
             }
         }

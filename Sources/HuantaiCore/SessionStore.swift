@@ -12,6 +12,7 @@ public final class SessionStore: @unchecked Sendable {
     var remoteScanner = RemoteCodexScanner()
     private let botmuxTopics: BotmuxTopics
     private let mutex = NSLock()
+    private let usageMutex = NSLock()
     private let fileManager = FileManager.default
     private var decodedFiles: [String: (stamp: FileStamp, value: Any)] = [:]
 
@@ -276,7 +277,7 @@ public final class SessionStore: @unchecked Sendable {
                         ? "尚无已核验的来源链接，可显式配置映射" : nil
                 }
             }
-            let usage = try load(UsageSummary.self, name: "usage.json") ?? UsageSummary()
+            let usage = cachedUsage()
             if nextCache != cached { try save(nextCache, name: "reply-cache.json") }
             if metadataFresh { snapshotDate = Date() }
             diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
@@ -339,7 +340,7 @@ public final class SessionStore: @unchecked Sendable {
                     snapshot.sessions[index].openUnavailableReason = "尚无已核验的来源链接，可显式配置映射"
                 }
             }
-            snapshot.usage = try load(UsageSummary.self, name: "usage.json") ?? UsageSummary()
+            snapshot.usage = cachedUsage()
             if needsSanitizedSave { try save(snapshot, name: "index.json") }
             return snapshot
         }
@@ -479,31 +480,95 @@ public final class SessionStore: @unchecked Sendable {
         try save(snapshot, name: "index.json")
     }
 
+    public func cachedUsage() -> UsageSummary {
+        (try? withUsageLock { try loadUsageFile() }) ?? UsageSummary()
+    }
+
     @discardableResult
     public func importUsageSnapshot(from url: URL) throws -> UsageSummary {
         let size = try fileManager.attributesOfItem(atPath: url.path)[.size] as? NSNumber
         guard let size, size.intValue <= 2 * 1024 * 1024 else { throw HuantaiError.invalidUsageSnapshot }
-        let summary = try UsageSnapshotImporter.decode(Data(contentsOf: url))
-        try withStoreLock { try save(summary, name: "usage.json") }
+        var summary = try UsageSnapshotImporter.decode(Data(contentsOf: url))
+        try withUsageLock {
+            let previous = try loadUsageFile()
+            summary.agy = previous?.agy
+            try saveUsageFile(summary)
+        }
         return summary
     }
 
     @discardableResult
     public func refreshUsage() throws -> UsageSummary {
-        do {
-            let summary = try CodexRateLimitsClient().fetch()
-            try withStoreLock { try save(summary, name: "usage.json") }
-            return summary
-        } catch {
-            try withStoreLock {
-                var previous = try load(UsageSummary.self, name: "usage.json") ?? UsageSummary()
-                previous.status =
+        try refreshUsage(
+            fetchCodex: { try CodexRateLimitsClient().fetch() },
+            fetchAgy: { try AgyQuotaClient().fetch() })
+    }
+
+    @discardableResult
+    public func refreshUsage(
+        fetchCodex: @escaping @Sendable () throws -> UsageSummary,
+        fetchAgy: @escaping @Sendable () throws -> AgyUsageSummary
+    ) throws -> UsageSummary {
+        let group = DispatchGroup()
+        let resultLock = NSLock()
+        var codexResult: Result<UsageSummary, Error> = .failure(CodexRateLimitsError.invalidResponse)
+        var agyResult: Result<AgyUsageSummary, Error> = .failure(AgyQuotaError.invalidResponse)
+
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let outcome = Result { try fetchCodex() }
+            resultLock.lock()
+            codexResult = outcome
+            resultLock.unlock()
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            let outcome = Result { try fetchAgy() }
+            resultLock.lock()
+            agyResult = outcome
+            resultLock.unlock()
+            group.leave()
+        }
+
+        group.wait()
+
+        return try withUsageLock {
+            let previous = try loadUsageFile() ?? UsageSummary()
+            var merged: UsageSummary
+            var codexError: Error?
+            switch codexResult {
+            case .success(let summary):
+                merged = summary
+            case .failure(let error):
+                codexError = error
+                merged = previous
+                merged.status =
                     previous.observedAt == nil
                     ? "额度读取失败：" + error.localizedDescription
                     : "额度刷新失败，显示上次读取：" + error.localizedDescription
-                try save(previous, name: "usage.json")
             }
-            throw error
+
+            var agyError: Error?
+            switch agyResult {
+            case .success(let agySummary):
+                merged.agy = agySummary
+            case .failure(let error):
+                agyError = error
+                var fallback = previous.agy ?? AgyUsageSummary()
+                fallback.status =
+                    fallback.observedAt == nil
+                    ? "AGY 额度读取失败：" + error.localizedDescription
+                    : "AGY 额度刷新失败，显示上次读取：" + error.localizedDescription
+                merged.agy = fallback
+            }
+
+            try saveUsageFile(merged)
+            if let codexError, agyError != nil {
+                throw codexError
+            }
+            return merged
         }
     }
 
@@ -879,6 +944,33 @@ public final class SessionStore: @unchecked Sendable {
         guard flock(descriptor, LOCK_EX) == 0 else { throw HuantaiError.sourceUnavailable("无法锁定换台本地索引") }
         defer { flock(descriptor, LOCK_UN) }
         return try action()
+    }
+
+    private func withUsageLock<T>(_ action: () throws -> T) throws -> T {
+        usageMutex.lock()
+        defer { usageMutex.unlock() }
+        try fileManager.createDirectory(
+            at: dataDirectory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let lockPath = dataDirectory.appendingPathComponent("usage.lock").path
+        let descriptor = Darwin.open(lockPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else { throw HuantaiError.sourceUnavailable("无法写入换台本地索引目录") }
+        defer { Darwin.close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw HuantaiError.sourceUnavailable("无法锁定换台额度缓存") }
+        defer { flock(descriptor, LOCK_UN) }
+        return try action()
+    }
+
+    private func loadUsageFile() throws -> UsageSummary? {
+        let url = dataDirectory.appendingPathComponent("usage.json")
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        return try HuantaiJSON.decoder().decode(UsageSummary.self, from: Data(contentsOf: url))
+    }
+
+    private func saveUsageFile(_ value: UsageSummary) throws {
+        let url = dataDirectory.appendingPathComponent("usage.json")
+        try HuantaiJSON.encoder().encode(value).write(to: url, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private func load<T: Decodable>(_ type: T.Type, name: String) throws -> T? {

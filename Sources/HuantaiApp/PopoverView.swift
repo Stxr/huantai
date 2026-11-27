@@ -65,10 +65,14 @@ struct PopoverView: View {
                     .padding(.bottom, 12)
                     .accessibilityIdentifier("reset-credits-details")
             }
-            WeeklyUsageView(usage: model.snapshot.usage)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-                .fixedSize(horizontal: false, vertical: true)
+            QuotaSummaryView(
+                usage: model.snapshot.usage,
+                selectedTab: model.usagePanelTab,
+                onSelectTab: { model.setUsagePanelTab($0) }
+            )
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+            .fixedSize(horizontal: false, vertical: true)
             Divider().padding(.horizontal, 20)
             if sessions.isEmpty {
                 emptyState.frame(minHeight: 0, maxHeight: .infinity)
@@ -346,71 +350,4 @@ struct SessionRow: View {
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(.quaternary, in: Capsule())
     }
-}
-
-private struct WeeklyUsageView: View {
-    let usage: UsageSummary
-    var body: some View {
-        let projection = UsageProjection.calculate(window: usage.weekly)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("周额度").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                Spacer()
-                if let window = usage.weekly {
-                    Text("剩余 \(percent(remaining(window.usedPercent)))")
-                        .font(.system(size: 12, weight: .semibold))
-                } else {
-                    Text("未连接").font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-            }
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    if let window = usage.weekly {
-                        Capsule().fill(
-                            (projection.todayReferenceRemainingPercent ?? 0) < 0 ? Color.red : Color.green
-                        )
-                        .frame(width: width * bounded(remaining(window.usedPercent)))
-                        if let budget = projection.todayReferenceBudgetPercent {
-                            Path { path in
-                                let position = width * bounded(remaining(budget))
-                                path.move(to: CGPoint(x: position, y: -3))
-                                path.addLine(to: CGPoint(x: position, y: 13))
-                            }
-                            .stroke(.primary.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                        }
-                    }
-                }
-            }
-            .frame(height: 10)
-            HStack(alignment: .top) {
-                if let today = projection.todayReferenceRemainingPercent {
-                    Text(today < 0 ? "今日超出 \(dailyPercent(-today))" : "今日参考剩余 \(dailyPercent(today))")
-                        .monospacedDigit()
-                        .foregroundStyle(today < 0 ? Color.red : Color.green)
-                        .help(
-                            "从官方周重置时间起，每24小时分配周额度的1/7；本周未用部分结转，新周重新计算。百分比以全周额度为100%。本日截止：\(UsageDate.referenceEndText(endsAt: projection.todayReferenceEndsAt))"
-                        )
-                } else {
-                    Text(usage.weekly == nil ? "用量来源待配置" : "今日参考待更新")
-                }
-                Spacer(minLength: 8)
-                Text(UsageDate.resetText(resetsAt: usage.weekly?.resetsAt))
-                    .monospacedDigit()
-                    .accessibilityLabel("周额度重置时间")
-            }
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
-        }
-        .help(
-            usage.status
-                + "；进度条表示周剩余额度，超出截至今日的累计参考时变红；虚线为本参考日结束时的周剩余参考线。参考节奏不是官方日额度。")
-    }
-    private func dailyPercent(_ value: Double) -> String {
-        value > 0 && value < 0.1 ? "<0.1%" : String(format: "%.1f%%", value)
-    }
-    private func remaining(_ used: Double) -> Double { min(100, max(0, 100 - used)) }
-    private func bounded(_ value: Double) -> Double { min(100, max(0, value)) / 100 }
-    private func percent(_ value: Double) -> String { String(format: "%.0f%%", value) }
 }

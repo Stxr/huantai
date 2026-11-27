@@ -84,6 +84,81 @@ public struct UsageWindow: Codable, Sendable, Equatable {
     }
 }
 
+public struct AgyUsageGroup: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var weekly: UsageWindow?
+    public var fiveHour: UsageWindow?
+
+    public init(id: String, name: String, weekly: UsageWindow? = nil, fiveHour: UsageWindow? = nil) {
+        self.id = id
+        self.name = name
+        self.weekly = weekly
+        self.fiveHour = fiveHour
+    }
+
+    public var displayName: String {
+        switch id {
+        case "gemini": return "Gemini"
+        case "claude-gpt": return "Claude & GPT"
+        default: return name
+        }
+    }
+}
+
+public struct AgyUsageSummary: Codable, Sendable, Equatable {
+    public var groups: [AgyUsageGroup]
+    public var observedAt: Date?
+    public var status: String
+    public var source: String?
+
+    public init(
+        groups: [AgyUsageGroup] = [], observedAt: Date? = nil,
+        status: String = "未连接 AGY 额度", source: String? = nil
+    ) {
+        self.groups = groups
+        self.observedAt = observedAt
+        self.status = status
+        self.source = source
+    }
+
+    public func group(id: String) -> AgyUsageGroup? {
+        groups.first(where: { $0.id == id })
+    }
+}
+
+public enum QuotaTrackingSource: String, CaseIterable, Identifiable, Codable, Sendable {
+    case codex
+    case agyGemini
+    case agyClaudeGPT
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .codex: return "Codex"
+        case .agyGemini: return "AGY · Gemini"
+        case .agyClaudeGPT: return "AGY · Claude & GPT"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .codex: return "跟踪 Codex 周额度与每日建议"
+        case .agyGemini: return "跟踪 AGY Gemini 模型组周额度"
+        case .agyClaudeGPT: return "跟踪 AGY Claude & GPT 模型组周额度"
+        }
+    }
+
+    public var agyGroupID: String? {
+        switch self {
+        case .codex: return nil
+        case .agyGemini: return "gemini"
+        case .agyClaudeGPT: return "claude-gpt"
+        }
+    }
+}
+
 public struct UsageSummary: Codable, Sendable, Equatable {
     public var weekly: UsageWindow?
     public var resetCount: Int?
@@ -91,10 +166,11 @@ public struct UsageSummary: Codable, Sendable, Equatable {
     public var observedAt: Date?
     public var status: String
     public var source: String?
+    public var agy: AgyUsageSummary?
     public init(
         weekly: UsageWindow? = nil, resetCount: Int? = nil, resetCredits: [ResetCreditExpiry]? = nil,
         observedAt: Date? = nil,
-        status: String = "未连接用量来源", source: String? = nil
+        status: String = "未连接用量来源", source: String? = nil, agy: AgyUsageSummary? = nil
     ) {
         self.weekly = weekly
         self.resetCount = resetCount
@@ -102,6 +178,19 @@ public struct UsageSummary: Codable, Sendable, Equatable {
         self.observedAt = observedAt
         self.status = status
         self.source = source
+        self.agy = agy
+    }
+
+    public func resolvedQuota(for target: QuotaTrackingSource) -> (
+        weekly: UsageWindow?, fiveHour: UsageWindow?, status: String
+    ) {
+        switch target {
+        case .codex:
+            return (weekly, nil, status)
+        case .agyGemini, .agyClaudeGPT:
+            let group = target.agyGroupID.flatMap { agy?.group(id: $0) }
+            return (group?.weekly, group?.fiveHour, agy?.status ?? "未连接 AGY 额度")
+        }
     }
 }
 

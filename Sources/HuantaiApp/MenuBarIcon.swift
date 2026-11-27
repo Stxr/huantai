@@ -59,17 +59,29 @@ struct MenuBarUsageState: Equatable {
     }
 
     static func calculate(
-        mode: MenuBarIconMode, usage: UsageSummary, now: Date = Date(), calendar: Calendar = .current
+        mode: MenuBarIconMode, usage: UsageSummary, source: QuotaTrackingSource = .codex,
+        now: Date = Date(), calendar: Calendar = .current
     ) -> Self {
         guard mode != .logo else { return .init(fraction: nil, tooltip: "换台") }
-        let title = "换台 · \(mode.title)"
-        guard let window = usage.weekly, window.usedPercent.isFinite, window.usedPercent >= 0,
+        let title =
+            source == .codex
+            ? "换台 · \(mode.title)" : "换台 · \(source.title) · \(mode.title)"
+        let resolved = usage.resolvedQuota(for: source)
+        let fiveHourNote: String
+        if let fiveHour = resolved.fiveHour, fiveHour.usedPercent.isFinite, fiveHour.usedPercent >= 0 {
+            let fiveHourRemaining = max(0, 100 - fiveHour.usedPercent)
+            fiveHourNote =
+                "\n5小时剩余 \(percent(fiveHourRemaining))（\(UsageDate.shortResetTimeText(resetsAt: fiveHour.resetsAt, timeZone: calendar.timeZone))）"
+        } else {
+            fiveHourNote = ""
+        }
+        guard let window = resolved.weekly, window.usedPercent.isFinite, window.usedPercent >= 0,
             window.windowDurationMins > 0, window.resetsAt.timeIntervalSince1970.isFinite
-        else { return .init(fraction: nil, tooltip: "\(title)\n额度未连接\n\(usage.status)") }
+        else { return .init(fraction: nil, tooltip: "\(title)\n额度未连接\n\(resolved.status)") }
         let duration = Double(window.windowDurationMins) * 60
         let start = window.resetsAt.addingTimeInterval(-duration)
         guard now >= start, now < window.resetsAt else {
-            return .init(fraction: nil, tooltip: "\(title)\n等待额度刷新\n\(usage.status)")
+            return .init(fraction: nil, tooltip: "\(title)\n等待额度刷新\n\(resolved.status)")
         }
         let projection = UsageProjection.calculate(window: window, now: now, calendar: calendar)
         if mode == .weekly {
@@ -82,12 +94,12 @@ struct MenuBarUsageState: Equatable {
             return .init(
                 fraction: remaining / 100,
                 tooltip:
-                    "\(title)\n本周剩余 \(percent(remaining))\(referenceText)\(overText)\n\(UsageDate.resetText(resetsAt: window.resetsAt, timeZone: calendar.timeZone))\n\(usage.status)",
+                    "\(title)\n本周剩余 \(percent(remaining))\(referenceText)\(overText)\(fiveHourNote)\n\(UsageDate.resetText(resetsAt: window.resetsAt, timeZone: calendar.timeZone))\n\(resolved.status)",
                 overBudgetFraction: over < 1e-10 ? 0 : over, dailyReferenceFraction: reference
             )
         }
         guard let rawRemaining = projection.todayReferenceRemainingPercent, rawRemaining.isFinite else {
-            return .init(fraction: nil, tooltip: "\(title)\n今日参考待更新\n\(usage.status)")
+            return .init(fraction: nil, tooltip: "\(title)\n今日参考待更新\n\(resolved.status)")
         }
         let remaining = abs(rawRemaining) < 1e-10 ? 0 : rawRemaining
         // Use the same full-day reference as the list, including the reset day.
@@ -101,7 +113,7 @@ struct MenuBarUsageState: Equatable {
         return .init(
             fraction: fraction, isOverBudget: remaining < 0,
             tooltip:
-                "\(title)\n每日建议剩余 \(percent(max(0, ratio) * 100))\n\(value) \(percent(abs(remaining))) 周额度\n今日建议量 \(percent(dailyAllowance)) 周额度\(carry)\n\(usage.status)",
+                "\(title)\n每日建议剩余 \(percent(max(0, ratio) * 100))\n\(value) \(percent(abs(remaining))) 周额度\n今日建议量 \(percent(dailyAllowance)) 周额度\(carry)\(fiveHourNote)\n\(resolved.status)",
             dailyRemainingRatio: ratio
         )
     }
@@ -154,14 +166,19 @@ enum MenuBarIcon {
         // the reference. Quota changes still come from the existing real usage snapshots.
         let ticks = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
             .map { _ in () }.prepend(())
-        return Publishers.CombineLatest4(
+        let config = Publishers.CombineLatest(
             model.$menuBarIconMode.removeDuplicates(),
+            model.$menuBarQuotaSource.removeDuplicates()
+        )
+        return Publishers.CombineLatest4(
+            config,
             model.$snapshot.map(\.usage).removeDuplicates(), ticks,
             button.publisher(for: \.effectiveAppearance)
-        ).sink { [weak button] mode, usage, _, appearance in
+        ).sink { [weak button] config, usage, _, appearance in
             guard let button else { return }
+            let (mode, source) = config
             let state = MenuBarUsageState.calculate(
-                mode: mode, usage: usage, now: now(), calendar: calendar())
+                mode: mode, usage: usage, source: source, now: now(), calendar: calendar())
             button.image = image(mode: mode, state: state, appearance: appearance)
             button.imagePosition = .imageLeading
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)

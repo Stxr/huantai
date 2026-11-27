@@ -197,6 +197,48 @@ final class MenuBarIconTests: XCTestCase {
     }
 
     @MainActor
+    func testAgyQuotaSourceTrackingUpdatesRingAndPersistsPreferences() throws {
+        let suite = "huantai.menu-bar.agy." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let agyUsage = UsageSummary(
+            weekly: UsageWindow(usedPercent: 80, windowDurationMins: 10080, resetsAt: date(8)),
+            status: "Codex 合成", source: "synthetic",
+            agy: AgyUsageSummary(
+                groups: [
+                    AgyUsageGroup(
+                        id: "gemini", name: "Gemini Models",
+                        weekly: UsageWindow(usedPercent: 25, windowDurationMins: 10080, resetsAt: date(8)),
+                        fiveHour: UsageWindow(usedPercent: 10, windowDurationMins: 300, resetsAt: date(3, hour: 15))),
+                    AgyUsageGroup(
+                        id: "claude-gpt", name: "Claude and GPT models",
+                        weekly: UsageWindow(usedPercent: 60, windowDurationMins: 10080, resetsAt: date(8)),
+                        fiveHour: UsageWindow(usedPercent: 30, windowDurationMins: 300, resetsAt: date(3, hour: 14))),
+                ],
+                observedAt: date(3, hour: 12), status: "AGY CLI 实时读取", source: "agy-cli"))
+
+        let geminiState = MenuBarUsageState.calculate(
+            mode: .weekly, usage: agyUsage, source: .agyGemini, now: date(3, hour: 12), calendar: calendar)
+        XCTAssertEqual(try XCTUnwrap(geminiState.fraction), 0.75, accuracy: 0.0001)
+        XCTAssertTrue(geminiState.tooltip.contains("AGY · Gemini"))
+        XCTAssertTrue(geminiState.tooltip.contains("5小时剩余 90.0%"))
+
+        let claudeState = MenuBarUsageState.calculate(
+            mode: .weekly, usage: agyUsage, source: .agyClaudeGPT, now: date(3, hour: 12), calendar: calendar)
+        XCTAssertEqual(try XCTUnwrap(claudeState.fraction), 0.4, accuracy: 0.0001)
+        XCTAssertTrue(claudeState.tooltip.contains("AGY · Claude & GPT"))
+
+        let model = AppModel(startServices: false, preferences: preferences)
+        XCTAssertEqual(model.menuBarQuotaSource, .codex)
+        XCTAssertEqual(model.usagePanelTab, .codex)
+        model.setMenuBarQuotaSource(.agyGemini)
+        model.setUsagePanelTab(.agy)
+        let reloaded = AppModel(startServices: false, preferences: preferences)
+        XCTAssertEqual(reloaded.menuBarQuotaSource, .agyGemini)
+        XCTAssertEqual(reloaded.usagePanelTab, .agy)
+    }
+
+    @MainActor
     func testMenuBarImagesRenderAtNativeSizeInAllStates() throws {
         let cases: [(String, MenuBarIconMode, MenuBarUsageState)] = [
             ("full", .weekly, state(.weekly, usage(0))),

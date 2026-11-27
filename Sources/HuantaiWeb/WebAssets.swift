@@ -30,13 +30,24 @@ enum WebAssets {
               </div>
             </header>
             <section class="usage" aria-label="周额度">
-              <div class="usage-heading"><span>周额度</span><div class="quota-values"><strong id="usage-value">未连接</strong><span id="today-reference" class="muted">今日参考未连接</span></div><span id="usage-source" class="muted"></span></div>
-              <div id="usage-bar" class="progress unavailable" role="progressbar" aria-label="周剩余百分比" aria-valuemin="0" aria-valuemax="100">
-                <span id="green-segment" class="segment green"></span><span id="red-segment" class="segment red"></span>
-                <span id="budget-mark" class="marker budget" hidden></span>
+              <div class="usage-heading">
+                <span id="usage-title">周额度</span>
+                <div class="quota-tabs" role="tablist" aria-label="额度来源">
+                  <button type="button" class="quota-tab selected" id="quota-tab-codex" role="tab" aria-selected="true">Codex</button>
+                  <button type="button" class="quota-tab" id="quota-tab-agy" role="tab" aria-selected="false">AGY</button>
+                </div>
+                <div class="quota-values" id="codex-quota-values"><strong id="usage-value">未连接</strong><span id="today-reference" class="muted">今日参考未连接</span></div>
+                <span id="usage-source" class="muted"></span>
               </div>
-              <div class="usage-notes"><span id="usage-note" class="muted">等待真实用量来源</span><span id="reset-count">重置时间未连接</span></div>
-              <div id="reset-credits" class="reset-credits" aria-label="额度重置卡"></div>
+              <div id="codex-usage-panel">
+                <div id="usage-bar" class="progress unavailable" role="progressbar" aria-label="周剩余百分比" aria-valuemin="0" aria-valuemax="100">
+                  <span id="green-segment" class="segment green"></span><span id="red-segment" class="segment red"></span>
+                  <span id="budget-mark" class="marker budget" hidden></span>
+                </div>
+                <div class="usage-notes"><span id="usage-note" class="muted">等待真实用量来源</span><span id="reset-count">重置时间未连接</span></div>
+                <div id="reset-credits" class="reset-credits" aria-label="额度重置卡"></div>
+              </div>
+              <div id="agy-usage-panel" class="agy-groups" hidden></div>
             </section>
             <div id="search-area" class="search-area" hidden><input id="query" type="search" autocomplete="off" placeholder="搜索标题或工作目录" aria-label="搜索标题或工作目录"><button id="clear-search" class="text-button">清除</button></div>
             <details class="web-settings"><summary>筛选与排序设置 <span id="filter-summary" class="muted">全部来源 · 全部设备</span></summary>
@@ -89,8 +100,15 @@ enum WebAssets {
         .icon-button:disabled { opacity:.4; cursor:wait; }
         select { max-width:128px; border:0; border-left:1px solid var(--line); border-radius:0; background:var(--panel); color:var(--muted); font-size:12px; padding:3px 5px; }
         .usage { padding-bottom:15px; border-bottom:1px solid var(--line); }
-        .usage-heading { display:flex; align-items:baseline; gap:9px; margin-bottom:8px; font-size:12px; }
+        .usage-heading { display:flex; align-items:center; gap:9px; margin-bottom:8px; font-size:12px; flex-wrap:wrap; }
         .usage-heading strong { font-weight:650; font-variant-numeric:tabular-nums; }
+        .quota-tabs { display:inline-flex; gap:2px; padding:2px; border-radius:999px; background:var(--chip); }
+        .quota-tab { border:0; background:transparent; color:var(--muted); font-size:11px; padding:2px 8px; border-radius:999px; }
+        .quota-tab.selected { background:var(--panel); color:var(--text); font-weight:600; }
+        .agy-groups { display:grid; gap:12px; }
+        .agy-group-header { display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12px; }
+        .agy-group-header strong { font-weight:600; }
+        .agy-group-header .agy-weekly-value { margin-left:auto; font-weight:650; font-variant-numeric:tabular-nums; }
         .quota-values { display:flex; flex-direction:column; gap:2px; align-items:flex-end; }
         #today-reference { font-size:11px; font-variant-numeric:tabular-nums; }
         #today-reference.available { color:var(--green); }
@@ -159,6 +177,8 @@ enum WebAssets {
         const $ = id => document.getElementById(id);
         let snapshot = null;
         let projection = null;
+        let agyProjections = {};
+        let usageTab = 'codex';
         let favoritesOnly = true;
         let loading = false;
         const pendingFavorites = new Set();
@@ -263,12 +283,86 @@ enum WebAssets {
             $('empty-message').textContent = filtered ? '试试其他关键词，或清除来源与设备筛选。' : '可切换任务状态查看已完成记录，或关闭星标筛选查看其他会话。';
           }
         }
+        function renderAgyUsage(usage) {
+          const panel = $('agy-usage-panel');
+          const agy = usage.agy;
+          const groups = Array.isArray(agy?.groups) ? agy.groups : [];
+          if (!groups.length) {
+            const empty = create('div', 'muted', agy?.status || '未连接 AGY 额度，需已登录 agy CLI');
+            panel.replaceChildren(empty);
+            return;
+          }
+          const fragment = document.createDocumentFragment();
+          groups.forEach(group => {
+            const box = create('div', 'agy-group');
+            const header = create('div', 'agy-group-header');
+            const displayName = group.id === 'gemini' ? 'Gemini' : group.id === 'claude-gpt' ? 'Claude & GPT' : (group.name || group.id);
+            header.appendChild(create('strong', null, displayName));
+            if (group.fiveHour && Number.isFinite(group.fiveHour.usedPercent)) {
+              const rem5h = 100 - clamp(group.fiveHour.usedPercent);
+              const pill = create('span', 'chip', `5h ${Math.round(rem5h)}%`);
+              pill.title = `5 小时窗口剩余 ${percent(rem5h)}，重置：${HuantaiViewModel.fullTimestamp(group.fiveHour.resetsAt)}`;
+              header.appendChild(pill);
+            }
+            const weekly = group.weekly;
+            const connected = weekly && Number.isFinite(weekly.usedPercent);
+            const remaining = connected ? 100 - clamp(weekly.usedPercent) : 0;
+            header.appendChild(create('span', 'agy-weekly-value', connected ? `周剩余 ${percent(remaining)}` : '未连接'));
+            box.appendChild(header);
+
+            const groupProjection = agyProjections?.[group.id] || null;
+            const today = connected ? groupProjection?.todayReferenceRemainingPercent : null;
+            const todayKnown = Number.isFinite(today);
+            const belowReference = todayKnown && today < 0;
+            const bar = create('div', `progress${connected ? '' : ' unavailable'}`);
+            bar.setAttribute('role', 'progressbar');
+            bar.setAttribute('aria-valuemin', '0');
+            bar.setAttribute('aria-valuemax', '100');
+            if (connected) bar.setAttribute('aria-valuenow', String(remaining));
+            const greenSeg = create('span', 'segment green');
+            greenSeg.style.width = `${belowReference ? 0 : remaining}%`;
+            const redSeg = create('span', 'segment red');
+            redSeg.style.left = '0%'; redSeg.style.width = `${belowReference ? remaining : 0}%`;
+            bar.appendChild(greenSeg); bar.appendChild(redSeg);
+            const budget = groupProjection?.todayReferenceBudgetPercent;
+            if (connected && Number.isFinite(budget)) {
+              const mark = create('span', 'marker budget');
+              mark.style.left = `${100 - clamp(budget)}%`;
+              bar.appendChild(mark);
+            }
+            box.appendChild(bar);
+
+            const notes = create('div', 'usage-notes');
+            const dailyValue = todayKnown ? (Math.abs(today) > 0 && Math.abs(today) < 0.1 ? '<0.1%' : `${Math.abs(today).toFixed(1)}%`) : null;
+            const refSpan = create('span', todayKnown ? (belowReference ? 'over' : 'available') : 'muted',
+              todayKnown ? `${belowReference ? '今日超出' : '今日参考剩余'} ${dailyValue}` : connected ? '今日参考待更新' : '周窗口未连接');
+            if (todayKnown) refSpan.style.color = belowReference ? 'var(--red)' : 'var(--green)';
+            notes.appendChild(refSpan);
+            notes.appendChild(create('span', 'muted', HuantaiViewModel.resetDate(weekly?.resetsAt)));
+            box.appendChild(notes);
+            fragment.appendChild(box);
+          });
+          panel.replaceChildren(fragment);
+        }
+        function applyUsageTab() {
+          const isAgy = usageTab === 'agy';
+          $('usage-title').textContent = isAgy ? 'AGY 额度' : '周额度';
+          $('quota-tab-codex').classList.toggle('selected', !isAgy);
+          $('quota-tab-codex').setAttribute('aria-selected', String(!isAgy));
+          $('quota-tab-agy').classList.toggle('selected', isAgy);
+          $('quota-tab-agy').setAttribute('aria-selected', String(isAgy));
+          $('codex-quota-values').hidden = isAgy;
+          $('codex-usage-panel').hidden = isAgy;
+          $('agy-usage-panel').hidden = !isAgy;
+          if (snapshot) renderUsage();
+        }
         function renderUsage() {
           const usage = snapshot?.usage || {}; const weekly = usage.weekly;
+          const isAgy = usageTab === 'agy';
           const connected = weekly && Number.isFinite(weekly.usedPercent);
           const remaining = connected ? 100 - clamp(weekly.usedPercent) : 0;
           $('usage-value').textContent = connected ? `剩余 ${percent(remaining)}` : '未连接';
-          $('usage-source').textContent = usage.status || '未连接用量来源';
+          $('usage-source').textContent = isAgy ? (usage.agy?.status || '未连接 AGY 额度') : (usage.status || '未连接用量来源');
           $('usage-bar').classList.toggle('unavailable', !connected);
           if (connected) $('usage-bar').setAttribute('aria-valuenow', String(remaining));
           else $('usage-bar').removeAttribute('aria-valuenow');
@@ -294,8 +388,9 @@ enum WebAssets {
           $('usage-note').textContent = notes.join(' · ');
           renderResetDate();
           $('reset-credits').replaceChildren(...HuantaiViewModel.resetCreditRows(usage).map(text => create('div',null,text)));
-          const observed = dateValue(usage.observedAt);
-          $('usage-source').title = observed === null ? '' : `${usage.source === 'codex-app-server' ? '额度读取于' : '快照导入于'} ${new Date(observed).toLocaleString('zh-CN')}${usage.source === 'codex-app-server' ? '' : '，非实时账户读取'}`;
+          renderAgyUsage(usage);
+          const observed = dateValue(isAgy ? usage.agy?.observedAt : usage.observedAt);
+          $('usage-source').title = observed === null ? '' : `${(isAgy ? usage.agy?.source === 'agy-cli' : usage.source === 'codex-app-server') ? '额度读取于' : '快照导入于'} ${new Date(observed).toLocaleString('zh-CN')}`;
           $('usage-details').replaceChildren();
           HuantaiViewModel.usageConnectionRows(usage).forEach(([label,value]) => addMetadata($('usage-details'),label,value));
         }
@@ -319,7 +414,7 @@ enum WebAssets {
             if (!response.ok) throw new Error('无法读取本机索引。请检查换台 App 是否正在运行。');
             const value = await response.json();
             if (!value.snapshot || !Array.isArray(value.snapshot.sessions)) throw new Error('索引格式无效，请重新启动换台。');
-            snapshot = value.snapshot; projection = value.usageProjection; renderFilters(); renderUsage(); renderSessions(); renderSources(); setError('');
+            snapshot = value.snapshot; projection = value.usageProjection; agyProjections = value.agyProjections || {}; renderFilters(); renderUsage(); renderSessions(); renderSources(); setError('');
           } catch (error) { setError(error.message || '本机服务暂时不可用。'); }
           finally { loading = false; $('refresh').disabled = false; }
         }
@@ -362,6 +457,10 @@ enum WebAssets {
         $('clear-filters').addEventListener('click', () => { $('source-filter').value = ''; $('machine-filter').value = ''; renderSessions(); });
         try { const value = localStorage.getItem('huantai-sort'); if (['recent','favorite'].includes(value)) $('sort').value = value; } catch {}
         $('sort').addEventListener('change', () => { try { localStorage.setItem('huantai-sort',$('sort').value); } catch {} renderSessions(); });
+        try { const value = localStorage.getItem('huantai-usage-tab'); if (['codex','agy'].includes(value)) usageTab = value; } catch {}
+        $('quota-tab-codex').addEventListener('click', () => { usageTab = 'codex'; try { localStorage.setItem('huantai-usage-tab', 'codex'); } catch {} applyUsageTab(); });
+        $('quota-tab-agy').addEventListener('click', () => { usageTab = 'agy'; try { localStorage.setItem('huantai-usage-tab', 'agy'); } catch {} applyUsageTab(); });
+        applyUsageTab();
         $('refresh').addEventListener('click', loadSnapshot);
         function applyTheme(value) { if (value === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = value; }
         try { const value = localStorage.getItem('huantai-theme'); if (['light','dark','system'].includes(value)) $('theme').value = value; } catch {}

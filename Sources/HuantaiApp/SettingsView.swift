@@ -87,6 +87,20 @@ struct SettingsView: View {
                     }
                 }
             }
+            if model.menuBarIconMode != .logo {
+                card(padding: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("菜单栏额度来源").font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
+                        ForEach(QuotaTrackingSource.allCases) { source in
+                            menuBarQuotaSourceOption(source)
+                            if source != QuotaTrackingSource.allCases.last {
+                                Divider().padding(.horizontal, 14)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -108,6 +122,20 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("菜单栏图标：\(mode.title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func menuBarQuotaSourceOption(_ source: QuotaTrackingSource) -> some View {
+        let selected = model.menuBarQuotaSource == source
+        return Button {
+            model.setMenuBarQuotaSource(source)
+        } label: {
+            SettingsOptionRow(
+                symbol: source == .codex ? "terminal" : "sparkles",
+                title: source.title, subtitle: source.subtitle, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("菜单栏额度来源：\(source.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -332,8 +360,13 @@ struct SettingsView: View {
             card {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("账户额度", systemImage: "chart.bar").font(.system(size: 12, weight: .medium))
-                    Text(model.snapshot.usage.status).font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Codex：\(model.snapshot.usage.status)").font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("AGY：\(model.snapshot.usage.agy?.status ?? "未连接 AGY 额度")")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text("每 5 分钟自动更新").font(.system(size: 11)).foregroundStyle(.tertiary)
                     Button {
                         model.refreshUsage()

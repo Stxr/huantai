@@ -184,13 +184,19 @@ enum WebSnapshotEncoder {
     static func encode(_ value: IndexSnapshot, now: Date = Date()) throws -> Data {
         var snapshot = value
         snapshot.sessions = snapshot.filteredSessions(includeCompleted: true)
+        var agyProjections: [String: UsageProjection] = [:]
+        for group in snapshot.usage.agy?.groups ?? [] {
+            agyProjections[group.id] = .calculate(window: group.weekly, now: now)
+        }
         struct Envelope: Encodable {
             let snapshot: IndexSnapshot
             let usageProjection: UsageProjection
+            let agyProjections: [String: UsageProjection]
         }
         return try HuantaiJSON.encoder().encode(
             Envelope(
                 snapshot: snapshot,
-                usageProjection: .calculate(window: snapshot.usage.weekly, now: now)))
+                usageProjection: .calculate(window: snapshot.usage.weekly, now: now),
+                agyProjections: agyProjections))
     }
 }

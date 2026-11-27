@@ -103,38 +103,81 @@ public enum FeishuDashboardCard {
     }
 
     private static func quotaElements(_ usage: UsageSummary, now: Date) -> [[String: Any]] {
-        guard let weekly = usage.weekly, weekly.usedPercent.isFinite else {
-            return [markdown("**周额度 · 未连接**"), markdown(escape(usage.status))]
+        var elements: [[String: Any]] = []
+        if let weekly = usage.weekly, weekly.usedPercent.isFinite {
+            let remaining = min(100, max(0, 100 - weekly.usedPercent))
+            let filled = Int((remaining / 5).rounded())
+            let projection = UsageProjection.calculate(window: weekly, now: now)
+            let color = (projection.todayReferenceRemainingPercent ?? 0) < 0 ? "red" : "green"
+            elements.append(markdown("**周额度　剩余 \(String(format: "%.0f", remaining))%**"))
+            elements.append(
+                markdown(
+                    "<font color='\(color)'>" + String(repeating: "▰", count: filled)
+                        + String(repeating: "▱", count: 20 - filled) + "</font>"))
+            if let today = projection.todayReferenceRemainingPercent {
+                elements.append(
+                    markdown(
+                        "<font color='\(color)'>\(today < 0 ? "今日超出" : "今日参考剩余") \(String(format: "%.1f", abs(today)))%</font>　\(UsageDate.resetText(resetsAt: weekly.resetsAt))"
+                    ))
+                elements.append(
+                    markdown(
+                        "<font color='grey'>本日截止 \(UsageDate.referenceEndText(endsAt: projection.todayReferenceEndsAt))，以周额度为100%</font>"
+                    ))
+            } else {
+                elements.append(markdown("今日参考待更新 · " + UsageDate.resetText(resetsAt: weekly.resetsAt)))
+            }
+            if let count = usage.resetCount {
+                let expiry = (usage.resetCredits ?? []).prefix(max(0, count)).filter { $0.expirationKnown }
+                    .compactMap(\.expiresAt).filter { $0 > now }.min()
+                let urgent = expiry.map { $0 <= now.addingTimeInterval(3 * 86400) } ?? false
+                let expiryText = expiry.map { " · 最近到期 " + UsageDate.referenceEndText(endsAt: $0) } ?? ""
+                elements.append(
+                    markdown("<font color='\(urgent ? "red" : "green")'>重置卡 \(count) 张\(expiryText)</font>"))
+            }
+        } else if usage.agy?.groups.isEmpty ?? true {
+            elements.append(markdown("**周额度 · 未连接**"))
+            elements.append(markdown(escape(usage.status)))
+        }
+        if let agy = usage.agy, !agy.groups.isEmpty {
+            for group in agy.groups {
+                elements.append(contentsOf: agyGroupElements(group, now: now))
+            }
+        }
+        return elements
+    }
+
+    private static func agyGroupElements(_ group: AgyUsageGroup, now: Date) -> [[String: Any]] {
+        var elements: [[String: Any]] = []
+        let fiveHourText: String
+        if let fiveHour = group.fiveHour, fiveHour.usedPercent.isFinite {
+            let remaining5h = min(100, max(0, 100 - fiveHour.usedPercent))
+            fiveHourText = "　5h 剩余 \(String(format: "%.0f", remaining5h))%"
+        } else {
+            fiveHourText = ""
+        }
+        guard let weekly = group.weekly, weekly.usedPercent.isFinite else {
+            elements.append(markdown("**AGY · \(escape(group.displayName))**\(fiveHourText)"))
+            return elements
         }
         let remaining = min(100, max(0, 100 - weekly.usedPercent))
         let filled = Int((remaining / 5).rounded())
         let projection = UsageProjection.calculate(window: weekly, now: now)
         let color = (projection.todayReferenceRemainingPercent ?? 0) < 0 ? "red" : "green"
-        var elements = [
-            markdown("**周额度　剩余 \(String(format: "%.0f", remaining))%**"),
+        elements.append(
+            markdown(
+                "**AGY · \(escape(group.displayName))　周剩余 \(String(format: "%.0f", remaining))%**\(fiveHourText)"
+            ))
+        elements.append(
             markdown(
                 "<font color='\(color)'>" + String(repeating: "▰", count: filled)
-                    + String(repeating: "▱", count: 20 - filled) + "</font>"),
-        ]
+                    + String(repeating: "▱", count: 20 - filled) + "</font>"))
         if let today = projection.todayReferenceRemainingPercent {
             elements.append(
                 markdown(
                     "<font color='\(color)'>\(today < 0 ? "今日超出" : "今日参考剩余") \(String(format: "%.1f", abs(today)))%</font>　\(UsageDate.resetText(resetsAt: weekly.resetsAt))"
                 ))
-            elements.append(
-                markdown(
-                    "<font color='grey'>本日截止 \(UsageDate.referenceEndText(endsAt: projection.todayReferenceEndsAt))，以周额度为100%</font>"
-                ))
         } else {
             elements.append(markdown("今日参考待更新 · " + UsageDate.resetText(resetsAt: weekly.resetsAt)))
-        }
-        if let count = usage.resetCount {
-            let expiry = (usage.resetCredits ?? []).prefix(max(0, count)).filter { $0.expirationKnown }
-                .compactMap(\.expiresAt).filter { $0 > now }.min()
-            let urgent = expiry.map { $0 <= now.addingTimeInterval(3 * 86400) } ?? false
-            let expiryText = expiry.map { " · 最近到期 " + UsageDate.referenceEndText(endsAt: $0) } ?? ""
-            elements.append(
-                markdown("<font color='\(urgent ? "red" : "green")'>重置卡 \(count) 张\(expiryText)</font>"))
         }
         return elements
     }

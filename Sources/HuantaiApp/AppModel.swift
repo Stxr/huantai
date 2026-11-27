@@ -20,6 +20,8 @@ final class AppModel: ObservableObject {
     @Published var webReady = false
     @Published private(set) var appearance: String
     @Published private(set) var menuBarIconMode: MenuBarIconMode
+    @Published private(set) var menuBarQuotaSource: QuotaTrackingSource
+    @Published private(set) var usagePanelTab: UsagePanelTab
     @Published private(set) var favoritesOnly: Bool
     @Published private(set) var sessionRecency: SessionRecency
     @Published var sessionQuery = ""
@@ -91,6 +93,10 @@ final class AppModel: ObservableObject {
         self.preferences = preferences
         self.openSource = openSource
         self.store = store
+        if startServices {
+            snapshot = IndexSnapshot(
+                sessions: [], usage: store.cachedUsage(), sources: [], updatedAt: Date())
+        }
         feishuBot = FeishuBotManager(
             store: store,
             startServices: startServices && ProcessInfo.processInfo.environment["HUANTAI_TEST_MODE"] != "1")
@@ -108,6 +114,12 @@ final class AppModel: ObservableObject {
         menuBarIconMode =
             preferences.string(forKey: "menuBarIconMode")
             .flatMap(MenuBarIconMode.init(rawValue:)) ?? .daily
+        menuBarQuotaSource =
+            preferences.string(forKey: "menuBarQuotaSource")
+            .flatMap(QuotaTrackingSource.init(rawValue:)) ?? .codex
+        usagePanelTab =
+            preferences.string(forKey: "usagePanelTab")
+            .flatMap(UsagePanelTab.init(rawValue:)) ?? .codex
         favoritesOnly =
             preferences.object(forKey: "favoritesOnly") == nil
             ? true : preferences.bool(forKey: "favoritesOnly")
@@ -177,6 +189,16 @@ final class AppModel: ObservableObject {
     func setMenuBarIconMode(_ value: MenuBarIconMode) {
         preferences.set(value.rawValue, forKey: "menuBarIconMode")
         menuBarIconMode = value
+    }
+
+    func setMenuBarQuotaSource(_ value: QuotaTrackingSource) {
+        preferences.set(value.rawValue, forKey: "menuBarQuotaSource")
+        menuBarQuotaSource = value
+    }
+
+    func setUsagePanelTab(_ value: UsagePanelTab) {
+        preferences.set(value.rawValue, forKey: "usagePanelTab")
+        usagePanelTab = value
     }
 
     var visibleSessions: [SessionRecord] {
@@ -358,13 +380,17 @@ final class AppModel: ObservableObject {
         usageRefreshing = true
         usageQueue.async { [weak self] in
             guard let self else { return }
-            do { _ = try self.store.refreshUsage() } catch {
+            let updatedUsage: UsageSummary
+            do {
+                updatedUsage = try self.store.refreshUsage()
+            } catch {
+                updatedUsage = self.store.cachedUsage()
                 DispatchQueue.main.async { self.notice = error.localizedDescription }
             }
-            let result = try? self.store.snapshot()
             DispatchQueue.main.async {
-                // Account refreshes must not replace newer session ordering from the scan queue.
-                if let result { self.snapshot.usage = result.usage }
+                // Account refreshes must not replace newer session ordering from the scan queue
+                // or block on session-scan locks.
+                self.snapshot.usage = updatedUsage
                 self.usageRefreshing = false
             }
         }
