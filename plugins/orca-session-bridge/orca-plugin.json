@@ -1,0 +1,46 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "huantai-session-bridge",
+  "name": "Huantai Session Bridge",
+  "version": "0.1.0",
+  "description": "Bridge Orca workspaces and terminal agents to Huantai for fast local switching.",
+  "author": {
+    "name": "Huantai"
+  },
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" }
+  ],
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "bridge-status",
+        "text": "换台",
+        "icon": "link",
+        "tone": "neutral",
+        "tooltip": "换台 Orca 会话桥接",
+        "command": "huantai.bridgeStatus"
+      }
+    ],
+    "commands": [
+      {
+        "id": "huantai.bridgeStatus",
+        "title": "Huantai Bridge: Show Status",
+        "when": "global"
+      }
+    ],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ]
+  }
+}

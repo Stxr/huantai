@@ -61,7 +61,8 @@ final class LocalWebServerTests: XCTestCase {
             dataDirectory: directory.appendingPathComponent("data"),
             codexDirectory: directory.appendingPathComponent("fixture-codex"),
             botmuxDirectory: directory.appendingPathComponent("fixture-botmux"),
-            deepSeekHarnessDirectory: directory.appendingPathComponent("fixture-dsh"))
+            deepSeekHarnessDirectory: directory.appendingPathComponent("fixture-dsh"),
+            orcaDirectory: directory.appendingPathComponent("fixture-orca"))
         let server = LocalWebServer(store: store, port: UInt16.random(in: 25000...30000))
         try server.start()
         defer { server.stop() }

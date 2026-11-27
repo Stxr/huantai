@@ -25,9 +25,14 @@ enum AppLaunchConfiguration {
             testing
             ? (dataDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent(
                 "huantai-test-no-dsh") : nil
+        let isolatedOrca =
+            testing
+            ? (dataDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent(
+                "huantai-test-no-orca") : nil
         return SessionStore(
             dataDirectory: dataDirectory, codexDirectory: directory("HUANTAI_CODEX_HOME"),
             botmuxDirectory: directory("HUANTAI_BOTMUX_HOME"),
-            deepSeekHarnessDirectory: directory("HUANTAI_DSH_HOME") ?? isolatedDSH)
+            deepSeekHarnessDirectory: directory("HUANTAI_DSH_HOME") ?? isolatedDSH,
+            orcaDirectory: directory("HUANTAI_ORCA_HOME") ?? isolatedOrca)
     }
 }

@@ -177,6 +177,7 @@ final class RemoteCodexTests: XCTestCase {
         SessionStore(
             dataDirectory: directory, codexDirectory: directory.appendingPathComponent("missing"),
             botmuxDirectory: directory.appendingPathComponent("botmux"),
-            deepSeekHarnessDirectory: directory.appendingPathComponent("dsh"))
+            deepSeekHarnessDirectory: directory.appendingPathComponent("dsh"),
+            orcaDirectory: directory.appendingPathComponent("orca"))
     }
 }

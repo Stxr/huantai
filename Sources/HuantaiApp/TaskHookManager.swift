@@ -121,14 +121,23 @@ struct TaskHookConfiguration: Codable {
     }
 
     func accepts(_ source: SessionSource, home: String) -> Bool {
-        let active = source == .codex ? codexHome : deepSeekHarnessHome
+        let active: String?
+        switch source {
+        case .codex: active = codexHome
+        case .deepSeekHarness: active = deepSeekHarnessHome
+        case .orca: active = nil
+        }
         return enabled
             && active.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
                 == URL(fileURLWithPath: home).standardizedFileURL.path
     }
 
     func permits(_ source: SessionSource) -> Bool {
-        enabled && (source == .codex ? codexHome : deepSeekHarnessHome) != nil
+        switch source {
+        case .codex: return enabled && codexHome != nil
+        case .deepSeekHarness: return enabled && deepSeekHarnessHome != nil
+        case .orca: return false
+        }
     }
 }
 

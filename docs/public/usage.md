@@ -4,7 +4,9 @@
 
 启动后点击菜单栏图标打开浮窗，点击标题在已安装的 Codex 或飞书客户端中打开对应会话；DeepSeek Harness 会话通过精确跳转插件定位到官方桌面应用中的目标会话。搜索支持标题和目录；星标筛选收藏项，完成状态筛选查看已完成项。收藏和鼠标完成不会自动打开下一会话。
 
-默认同时读取 Codex 与 [官方 DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/README.zh.md)。设置 → 会话来源可分别开关来源、选择数据主目录或恢复默认目录。Codex 默认 `~/.codex`，DeepSeek Harness 默认 `~/.dsh`；配置保存后立即刷新，重启继续沿用。关闭来源不会清除收藏或完成状态；更换目录不会继承旧目录的缓存记录。
+默认同时读取 Codex、[官方 DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/README.zh.md) 与 Orca。设置 → 会话来源可分别开关来源、选择数据主目录或恢复默认目录。Codex 默认 `~/.codex`，DeepSeek Harness 默认 `~/.dsh`，Orca 默认 `~/Library/Application Support/Orca`；配置保存后立即刷新，重启继续沿用。关闭来源不会清除收藏或完成状态；更换目录不会继承旧目录的缓存记录。
+
+Orca 从 `agent-session-domain.db` 只读索引当前打开的聊天标签页，并优先把 Orca 托管的 Codex 会话归属到 Orca（点击或快捷键换台时优先跳到 Orca，不产生重复条目）。安装本仓库的 [Huantai Session Bridge](../../plugins/orca-session-bridge/README.md) 插件后，可同步文件夹工作区路径与实时终端代理，并通过本机鉴权桥接直接切换 Git worktree、文件夹工作区和终端窗格；未安装插件时，Git worktree 与终端会自动回退到 `orca` CLI。手动配置的裸 `orca://open` 只唤起 Orca 应用；带参数的精确链接由换台内部处理。
 
 DeepSeek Harness 从 `sessions/<项目>/<会话>/session[.vN].jsonl[.zstd]` 读取标题、目录及真实可见 AI 回复，按回复事件的毫秒时间排序，与 Codex 共用列表、收藏和完成状态。压缩读取可使用 Node.js 24+、本机官方桌面客户端的运行时或已安装的 zstd。当前核验的格式为 v0 至 v4，未知代际和不可读记录会提示，不以旧代际冒充当前记录。打开或切换 DeepSeek Harness 会话，需要将[DSH 会话跳转桥](https://github.com/Stxr/dsh-session-bridge)安装到官方桌面应用的 **desktop profile**（初版兼容 0.2.2-rc.1）。换台先唤起应用，再提交会话 ID 和数据目录，等待目标历史加载并核对主窗口选择；成功后 Toast 显示“已切换会话”，撤回完成显示“已返回会话”，此时才建立15秒内的完成窗口。插件未安装、窗口未就绪、会话归档、加载失败或超时会显示原因；归档会话须先在 DSH 中恢复。初版支持普通会话，子会话暂不支持。手动配置的裸 `dsh://open` 保留只唤起应用的行为；带参数的精确链接由换台内部处理，不作为 DSH 通用系统深链接。
 
@@ -80,7 +82,7 @@ ht usage refresh --json
 
 已编译的 CLI 默认使用 `~/Library/Application Support/huantai`。`HUANTAI_HOME`、`HUANTAI_CODEX_HOME` 和 `HUANTAI_BOTMUX_HOME` 分别覆盖状态、Codex 和 Botmux 目录。源码中的 `bin/ht` 是开发启动包装，默认状态为工程 `.local/state/`；使用开发 App 时，两者共享这份数据。
 
-`HUANTAI_DSH_HOME` 覆盖 DeepSeek Harness 数据主目录，未指定时读取 `DSH_HOME` 或 `~/.dsh`。设置中保存的目录优先于环境默认；App、CLI、Web 共用来源开关与目录配置。
+`HUANTAI_DSH_HOME` 覆盖 DeepSeek Harness 数据主目录，未指定时读取 `DSH_HOME` 或 `~/.dsh`；`HUANTAI_ORCA_HOME` 覆盖 Orca 数据目录（默认 `~/Library/Application Support/Orca`）。设置中保存的目录优先于环境默认；App、CLI、Web 共用来源开关与目录配置。
 
 Web 详情位于 `http://127.0.0.1:18784/`，随 App 运行，提供筛选、详情和状态操作。远端目标通过设置或 CLI 显式配置，不自动发现 SSH 主机。
 

@@ -4,9 +4,19 @@ import Foundation
 /// Native routes from installed applications and Botmux's thread-link generator.
 public enum SourceOpening {
     public static let deepSeekHarnessURL = "dsh://open"
+    public static let orcaURL = "orca://open"
 
     public static func deepSeekHarnessURL(sessionID: String, dataDirectory: URL) -> String? {
         DeepSeekHarnessOpenTarget(sessionID: sessionID, dataDir: dataDirectory.path)?.urlString
+    }
+
+    public static func orcaURL(
+        workspaceID: String, dataDirectory: URL, sessionID: String? = nil, terminalID: String? = nil
+    ) -> String? {
+        OrcaOpenTarget(
+            workspaceID: workspaceID, dataDir: dataDirectory.path,
+            sessionID: sessionID, terminalID: terminalID
+        )?.urlString
     }
 
     public static func codexURL(sessionID: String) -> String? {
@@ -84,13 +94,35 @@ public enum SourceOpening {
         }
     }
 
+    public static func orcaApplication(
+        candidates: [URL] = [
+            URL(fileURLWithPath: "/Applications/Orca.app"),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Orca.app"),
+        ]
+    ) -> URL? {
+        let registered = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.stablyai.orca")
+        return (candidates + [registered].compactMap { $0 }).first {
+            Bundle(url: $0)?.bundleIdentifier == "com.stablyai.orca"
+        }
+    }
+
     public static func open(_ url: URL, completion: @escaping (Error?) -> Void) {
         guard let value = SessionStore.validatedOpenURL(url.absoluteString), let url = URL(string: value)
         else {
             completion(HuantaiError.invalidOpenURL)
             return
         }
-        if url.scheme?.lowercased() == "dsh" {
+        if url.scheme?.lowercased() == "orca" {
+            guard let application = orcaApplication() else {
+                completion(HuantaiError.sourceUnavailable("未找到已安装的 Orca 应用，请先安装。"))
+                return
+            }
+            let operation = OrcaOpenOperation(completion: completion)
+            let target = OrcaOpenTarget(url: url)
+            NSWorkspace.shared.openApplication(at: application, configuration: .init()) { _, error in
+                operation.launched(error: error, target: target)
+            }
+        } else if url.scheme?.lowercased() == "dsh" {
             guard let application = deepSeekHarnessApplication() else {
                 completion(HuantaiError.sourceUnavailable("未找到已安装的官方 DeepSeek Harness 应用，请先安装。"))
                 return

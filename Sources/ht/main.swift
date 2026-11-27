@@ -17,7 +17,7 @@ let help = """
       ht usage refresh [--json]
       ht usage import <官方 JSON 快照文件>
       ht config
-      ht config map <ID> <已支持的 Codex、飞书链接或 dsh://open>
+      ht config map <ID> <已支持的 Codex、飞书链接、dsh://open 或 orca://open>
       ht config remote-add <名称> <user@host> [会话根目录] [Botmux 数据目录]
       ht config remote-remove <名称>
       ht config remote-sync

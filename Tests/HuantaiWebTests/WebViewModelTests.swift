@@ -56,6 +56,29 @@ final class WebViewModelTests: XCTestCase {
             inputs.append(invalid)
             outputs.append(nil)
         }
+        for bare in ["orca://open", "orca://open/", "ORCA://open"] {
+            inputs.append(bare)
+            outputs.append("orca://open")
+        }
+        let orcaExact =
+            "orca://open?workspace=folder%3Aabc-123&dataDir=%2Ffixture%2Forca&session=sess-1&terminal=term_2"
+        inputs.append(orcaExact)
+        outputs.append(orcaExact)
+        inputs.append(
+            "orca://open?dataDir=/fixture/orca&workspace=folder:abc-123&session=sess-1&terminal=term_2")
+        outputs.append(orcaExact)
+        for invalid in [
+            "orca://open?", "orca://open#", "orca://pair?code=123",
+            "orca://open?workspace=folder:1",
+            "orca://open?workspace=folder:1&dataDir=relative",
+            "orca://open?workspace=folder:1&dataDir=/tmp&session=bad/id",
+            "orca://open?workspace=folder:1&dataDir=/tmp&extra=1",
+            "orca://user@open?workspace=folder:1&dataDir=/tmp",
+            orcaExact + "&workspace=other", orcaExact + "#frag",
+        ] {
+            inputs.append(invalid)
+            outputs.append(nil)
+        }
         // JavaScriptCore has no browser URL API. Use an installed Node runtime's actual URL parser.
         let environment = ProcessInfo.processInfo.environment
         let configuredNode = environment["DSH_NODE"].map { ($0 as NSString).expandingTildeInPath }

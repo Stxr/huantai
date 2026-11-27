@@ -238,13 +238,20 @@ final class AppModel: ObservableObject {
     }
 
     func sourceEnabled(_ source: SessionSource) -> Bool {
-        source == .codex ? sourceConfiguration.codexEnabled : sourceConfiguration.deepSeekHarnessEnabled
+        switch source {
+        case .codex: return sourceConfiguration.codexEnabled
+        case .deepSeekHarness: return sourceConfiguration.deepSeekHarnessEnabled
+        case .orca: return sourceConfiguration.orcaEnabled
+        }
     }
 
     func sessionDirectory(_ source: SessionSource) -> String {
-        source == .codex
-            ? sourceConfiguration.codexHome ?? store.codexDirectory.path
-            : sourceConfiguration.deepSeekHarnessHome ?? store.deepSeekHarnessDirectory.path
+        switch source {
+        case .codex: return sourceConfiguration.codexHome ?? store.codexDirectory.path
+        case .deepSeekHarness:
+            return sourceConfiguration.deepSeekHarnessHome ?? store.deepSeekHarnessDirectory.path
+        case .orca: return sourceConfiguration.orcaHome ?? store.orcaDirectory.path
+        }
     }
 
     func setSessionSource(_ source: SessionSource, enabled: Bool) {
@@ -636,8 +643,11 @@ final class AppModel: ObservableObject {
                 discardPendingOpens()
                 return
             }
-            let isDeepSeekHarness = url.scheme?.lowercased() == "dsh"
-            let applicationOnly = isDeepSeekHarness && url.query == nil
+            let scheme = url.scheme?.lowercased()
+            let isDeepSeekHarness = scheme == "dsh"
+            let isOrca = scheme == "orca"
+            let applicationOnly = (isDeepSeekHarness || isOrca) && url.query == nil
+            let appOnlyName = isOrca ? "Orca" : "DeepSeek Harness"
             openingSession = true
             openSource(url) { [weak self] error in
                 DispatchQueue.main.async {
@@ -659,7 +669,9 @@ final class AppModel: ObservableObject {
                             self.completionWindow = CompletionWindow(
                                 sessionID: session.id, deadline: self.uptime() + 15)
                         }
-                        if action != nil || completedPrevious || undoneCompletion || isDeepSeekHarness {
+                        if action != nil || completedPrevious || undoneCompletion || isDeepSeekHarness
+                            || isOrca
+                        {
                             let filtered = self.navigableSessions
                             let ordered =
                                 filtered.contains(where: { $0.id == session.id })
@@ -670,10 +682,10 @@ final class AppModel: ObservableObject {
                                 total: ordered.count,
                                 message: applicationOnly
                                     ? (undoneCompletion
-                                        ? "已撤回完成 · 已打开 DeepSeek Harness"
+                                        ? "已撤回完成 · 已打开 \(appOnlyName)"
                                         : completedPrevious
-                                            ? "上一项已完成 · 已打开 DeepSeek Harness" + self.undoCompletionHint
-                                            : "已打开 DeepSeek Harness")
+                                            ? "上一项已完成 · 已打开 \(appOnlyName)" + self.undoCompletionHint
+                                            : "已打开 \(appOnlyName)")
                                     : undoneCompletion
                                         ? "已撤回完成 · 已返回会话"
                                         : completedPrevious ? "上一项已完成" + self.undoCompletionHint : "已切换会话",
@@ -693,7 +705,7 @@ final class AppModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "设置来源链接"
         alert.informativeText =
-            "粘贴 Codex 会话、飞书聊天/话题链接或 DeepSeek Harness 会话链接以覆盖自动关联。dsh://open 只打开应用。"
+            "粘贴 Codex 会话、飞书聊天/话题、DeepSeek Harness 或 Orca 会话链接以覆盖自动关联。dsh://open 或 orca://open 只打开应用。"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 430, height: 24))
         field.stringValue = session.openURL ?? ""
         field.placeholderString = "已核验的来源链接"

@@ -121,6 +121,39 @@ final class SessionOpeningTests: XCTestCase {
         XCTAssertTrue(model.toast?.message.contains("打开失败") == true)
     }
 
+    @MainActor
+    func testOrcaOpenWaitsForCallbackAndUsesAppropriateToast() async throws {
+        let name = "huantai.orca.open.fixture." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        var acknowledge: ((Error?) -> Void)?
+        let model = AppModel(
+            startServices: false, preferences: preferences,
+            openSource: { _, completion in acknowledge = completion })
+        model.setFavoritesOnly(false)
+        let exact = SessionRecord(
+            id: "orca:session-fixture", title: "Orca 目标", cwd: "/fixture", source: "Orca",
+            machine: "本机",
+            openURL: SourceOpening.orcaURL(
+                workspaceID: "folder:abc", dataDirectory: URL(fileURLWithPath: "/fixture/orca"),
+                sessionID: "session-fixture"))
+        model.snapshot.sessions = [exact]
+        model.openSession(exact)
+        XCTAssertNil(model.navigation.currentID)
+        try XCTUnwrap(acknowledge)(nil)
+        await drainMainQueue()
+        XCTAssertEqual(model.navigation.currentID, exact.id)
+        XCTAssertEqual(model.toast?.message, "已切换会话")
+
+        var bare = exact
+        bare.openURL = SourceOpening.orcaURL
+        model.snapshot.sessions = [bare]
+        model.openSession(bare)
+        try XCTUnwrap(acknowledge)(nil)
+        await drainMainQueue()
+        XCTAssertEqual(model.toast?.message, "已打开 Orca")
+    }
+
     private func drainMainQueue() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }

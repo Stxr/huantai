@@ -7,7 +7,9 @@ public final class SessionStore: @unchecked Sendable {
     public let codexDirectory: URL
     public let botmuxDirectory: URL
     public let deepSeekHarnessDirectory: URL
+    public let orcaDirectory: URL
     private let deepSeekHarnessScanner = DeepSeekHarnessScanner()
+    private let orcaScanner = OrcaScanner()
     private let tokenUsageScanner = SessionTokenUsageScanner()
     var remoteScanner = RemoteCodexScanner()
     private let botmuxTopics: BotmuxTopics
@@ -18,7 +20,7 @@ public final class SessionStore: @unchecked Sendable {
 
     public init(
         dataDirectory: URL? = nil, codexDirectory: URL? = nil, botmuxDirectory: URL? = nil,
-        deepSeekHarnessDirectory: URL? = nil
+        deepSeekHarnessDirectory: URL? = nil, orcaDirectory: URL? = nil
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let configuredHome = ProcessInfo.processInfo.environment["HUANTAI_HOME"].map {
@@ -42,6 +44,11 @@ public final class SessionStore: @unchecked Sendable {
             ?? ProcessInfo.processInfo.environment["DSH_HOME"]).map {
                 URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
             } ?? home.appendingPathComponent(".dsh", isDirectory: true)
+        self.orcaDirectory =
+            orcaDirectory
+            ?? ProcessInfo.processInfo.environment["HUANTAI_ORCA_HOME"].map {
+                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+            } ?? home.appendingPathComponent("Library/Application Support/orca", isDirectory: true)
         botmuxTopics = BotmuxTopics(directory: self.dataDirectory)
         remoteScanner = RemoteCodexScanner { [topics = botmuxTopics] target in
             try RemoteCodexReader.read(target, topics: topics)
@@ -165,7 +172,8 @@ public final class SessionStore: @unchecked Sendable {
                         !previous.sessions.isEmpty
                     {
                         sessions = previous.sessions.filter {
-                            $0.source != "DeepSeek Harness" && !$0.id.hasPrefix("remote:")
+                            $0.source != "DeepSeek Harness" && $0.source != "Orca"
+                                && !$0.id.hasPrefix("remote:")
                         }
                         snapshotDate = previous.updatedAt
                         nextCache = cached
@@ -233,6 +241,60 @@ public final class SessionStore: @unchecked Sendable {
                 sources.append(
                     SourceStatus(id: "deepseek-harness", name: "本机 DeepSeek Harness", status: "已关闭"))
             }
+            if configuration.orcaEnabled {
+                let root = orcaRoot(configuration)
+                do {
+                    let result = try orcaScanner.scan(home: root, diagnostics: &diagnostics)
+                    var mergedOrcaIDs = Set<String>()
+                    // When a local Codex session is also hosted by Orca, prefer jumping into Orca.
+                    for index in sessions.indices
+                    where !sessions[index].id.hasPrefix("remote:")
+                        && sessions[index].source != "DeepSeek Harness"
+                        && sessions[index].source != "Botmux"
+                    {
+                        guard let assoc = result.codexAssociations[sessions[index].id] else { continue }
+                        sessions[index].source = "Orca"
+                        sessions[index].openURL =
+                            preferences.openMappings[sessions[index].id]
+                            .flatMap { validatedMapping($0, configuration: configuration) }
+                            ?? assoc.openURL
+                        sessions[index].openUnavailableReason = nil
+                        if let replyAt = assoc.lastAIReplyAt,
+                            sessions[index].lastAIReplyAt.map({ replyAt > $0 }) ?? true
+                        {
+                            sessions[index].lastAIReplyAt = replyAt
+                            if let preview = assoc.lastAIReplyPreview {
+                                sessions[index].lastAIReplyPreview = preview
+                            }
+                        }
+                        if sessions[index].title.hasPrefix("未命名会话"), let title = assoc.title {
+                            sessions[index].title = title
+                        }
+                        if sessions[index].cwd.isEmpty, let cwd = assoc.cwd {
+                            sessions[index].cwd = cwd
+                        }
+                        mergedOrcaIDs.insert("orca:" + assoc.orcaSessionID)
+                    }
+                    sessions.append(contentsOf: result.sessions.filter { !mergedOrcaIDs.contains($0.id) })
+                    metadataFresh = true
+                    let bridgeSuffix = result.bridgeReady ? " · 桥接已就绪" : " · CLI 回退"
+                    let detail =
+                        result.unreadable == 0
+                        ? "已连接（只读）；\(result.sessions.count) 个会话" + bridgeSuffix
+                        : "已读取 \(result.sessions.count) 个会话；\(result.unreadable) 个记录不可读" + bridgeSuffix
+                    sources.append(SourceStatus(id: "orca", name: "本机 Orca", status: detail))
+                } catch {
+                    let previous =
+                        (try? load(IndexSnapshot.self, name: "index.json"))?.sessions.filter {
+                            $0.source == "Orca" && $0.id.hasPrefix("orca:")
+                        } ?? []
+                    sessions.append(contentsOf: previous)
+                    let detail = previous.isEmpty ? "未连接：Orca 会话库不存在或不可读" : "Orca 会话库暂不可读；显示上次缓存"
+                    sources.append(SourceStatus(id: "orca", name: "本机 Orca", status: detail))
+                }
+            } else {
+                sources.append(SourceStatus(id: "orca", name: "本机 Orca", status: "已关闭"))
+            }
             let previousRemoteSessions = (try? load(IndexSnapshot.self, name: "index.json"))?.sessions ?? []
             for target in configuration.remoteTargets {
                 let result = remoteScanner.scan(
@@ -255,6 +317,11 @@ public final class SessionStore: @unchecked Sendable {
                 sessions[index].isCompleted = preferences.completed.contains(sessions[index].id)
                 if sessions[index].source == "DeepSeek Harness" {
                     sessions[index].openURL = deepSeekHarnessOpenURL(
+                        for: sessions[index], mapping: preferences.openMappings[sessions[index].id],
+                        configuration: configuration)
+                    sessions[index].openUnavailableReason = nil
+                } else if sessions[index].source == "Orca" {
+                    sessions[index].openURL = orcaOpenURL(
                         for: sessions[index], mapping: preferences.openMappings[sessions[index].id],
                         configuration: configuration)
                     sessions[index].openUnavailableReason = nil
@@ -322,6 +389,11 @@ public final class SessionStore: @unchecked Sendable {
                         for: snapshot.sessions[index],
                         mapping: preferences.openMappings[snapshot.sessions[index].id],
                         configuration: configuration)
+                } else if snapshot.sessions[index].source == "Orca" {
+                    snapshot.sessions[index].openURL = orcaOpenURL(
+                        for: snapshot.sessions[index],
+                        mapping: preferences.openMappings[snapshot.sessions[index].id],
+                        configuration: configuration)
                 } else {
                     snapshot.sessions[index].openURL =
                         preferences.openMappings[snapshot.sessions[index].id]
@@ -386,7 +458,11 @@ public final class SessionStore: @unchecked Sendable {
             else { throw HuantaiError.sessionNotFound }
             let configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
             guard validatedMapping(validated, configuration: configuration) != nil else {
-                throw HuantaiError.invalidConfiguration("DeepSeek Harness 会话链接的数据目录必须匹配来源设置。")
+                let message =
+                    validated.lowercased().hasPrefix("orca://")
+                    ? "Orca 会话链接的数据目录必须匹配来源设置。"
+                    : "DeepSeek Harness 会话链接的数据目录必须匹配来源设置。"
+                throw HuantaiError.invalidConfiguration(message)
             }
             var preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
             preferences.openMappings[id] = validated
@@ -404,6 +480,7 @@ public final class SessionStore: @unchecked Sendable {
             switch source {
             case .codex: configuration.codexEnabled = enabled
             case .deepSeekHarness: configuration.deepSeekHarnessEnabled = enabled
+            case .orca: configuration.orcaEnabled = enabled
             }
             try save(configuration, name: "config.json")
         }
@@ -421,22 +498,36 @@ public final class SessionStore: @unchecked Sendable {
         }
         try withStoreLock {
             var configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            let previousPath = source == .codex ? configuration.codexHome : configuration.deepSeekHarnessHome
+            let previousPath: String?
             switch source {
-            case .codex: configuration.codexHome = expanded
-            case .deepSeekHarness: configuration.deepSeekHarnessHome = expanded
+            case .codex:
+                previousPath = configuration.codexHome
+                configuration.codexHome = expanded
+            case .deepSeekHarness:
+                previousPath = configuration.deepSeekHarnessHome
+                configuration.deepSeekHarnessHome = expanded
+            case .orca:
+                previousPath = configuration.orcaHome
+                configuration.orcaHome = expanded
             }
             if previousPath != expanded {
                 // Cached rows belong to their source root; a new directory must not inherit them on failure.
                 if var snapshot = try load(IndexSnapshot.self, name: "index.json") {
-                    snapshot.sessions.removeAll {
-                        source == .deepSeekHarness
-                            ? $0.source == "DeepSeek Harness"
-                            : $0.source != "DeepSeek Harness" && !$0.id.hasPrefix("remote:")
+                    snapshot.sessions.removeAll { session in
+                        switch source {
+                        case .deepSeekHarness:
+                            return session.source == "DeepSeek Harness"
+                        case .orca:
+                            return session.source == "Orca" && session.id.hasPrefix("orca:")
+                        case .codex:
+                            return session.source != "DeepSeek Harness" && !session.id.hasPrefix("orca:")
+                                && !session.id.hasPrefix("remote:")
+                        }
                     }
                     try save(snapshot, name: "index.json")
                 }
                 if source == .deepSeekHarness { deepSeekHarnessScanner.reset() }
+                if source == .orca { orcaScanner.reset() }
             }
             try save(configuration, name: "config.json")
         }
@@ -585,6 +676,12 @@ public final class SessionStore: @unchecked Sendable {
             if components.query == nil { return SourceOpening.deepSeekHarnessURL }
             return DeepSeekHarnessOpenTarget(url: url)?.urlString
         }
+        if scheme == "orca", components.host?.lowercased() == "open",
+            ["", "/"].contains(components.path), components.fragment == nil
+        {
+            if components.query == nil { return SourceOpening.orcaURL }
+            return OrcaOpenTarget(url: url)?.urlString
+        }
         if scheme == "codex", components.host == "threads",
             components.query == nil, components.fragment == nil,
             SourceOpening.codexURL(sessionID: String(components.path.dropFirst())) != nil
@@ -619,10 +716,20 @@ public final class SessionStore: @unchecked Sendable {
             ?? deepSeekHarnessDirectory).resolvingSymlinksInPath().standardizedFileURL
     }
 
+    private func orcaRoot(_ configuration: StoreConfiguration) -> URL {
+        (configuration.orcaHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? orcaDirectory).resolvingSymlinksInPath().standardizedFileURL
+    }
+
     private func validatedMapping(_ string: String, configuration: StoreConfiguration) -> String? {
         guard let value = Self.validatedOpenURL(string), let url = URL(string: value) else { return nil }
         if let target = DeepSeekHarnessOpenTarget(url: url),
             target.dataDir != deepSeekHarnessRoot(configuration).path
+        {
+            return nil
+        }
+        if let target = OrcaOpenTarget(url: url),
+            target.dataDir != orcaRoot(configuration).path
         {
             return nil
         }
@@ -638,6 +745,18 @@ public final class SessionStore: @unchecked Sendable {
         // are authoritative if an index or mapping was copied from another data directory.
         return SourceOpening.deepSeekHarnessURL(
             sessionID: String(session.id.dropFirst(4)), dataDirectory: deepSeekHarnessRoot(configuration))
+    }
+
+    private func orcaOpenURL(
+        for session: SessionRecord, mapping: String?, configuration: StoreConfiguration
+    ) -> String? {
+        if let mapping, let value = validatedMapping(mapping, configuration: configuration) { return value }
+        if let existing = session.openURL,
+            let validated = validatedMapping(existing, configuration: configuration)
+        {
+            return validated
+        }
+        return SourceOpening.orcaURL
     }
 
     private struct ThreadMetadata {

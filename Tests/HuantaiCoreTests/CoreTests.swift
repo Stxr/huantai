@@ -31,7 +31,8 @@ final class CoreTests: XCTestCase {
     private func store() -> SessionStore {
         SessionStore(
             dataDirectory: index, codexDirectory: codex, botmuxDirectory: botmux,
-            deepSeekHarnessDirectory: root.appendingPathComponent("dsh"))
+            deepSeekHarnessDirectory: root.appendingPathComponent("dsh"),
+            orcaDirectory: root.appendingPathComponent("orca"))
     }
     private func makeDatabase(_ url: URL, statements: [String]) throws {
         try FileManager.default.createDirectory(

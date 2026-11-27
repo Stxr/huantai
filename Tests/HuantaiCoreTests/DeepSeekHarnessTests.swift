@@ -16,7 +16,8 @@ final class DeepSeekHarnessTests: XCTestCase {
         store = SessionStore(
             dataDirectory: root.appendingPathComponent("state"),
             codexDirectory: root.appendingPathComponent("codex"),
-            botmuxDirectory: root.appendingPathComponent("botmux"), deepSeekHarnessDirectory: home)
+            botmuxDirectory: root.appendingPathComponent("botmux"), deepSeekHarnessDirectory: home,
+            orcaDirectory: root.appendingPathComponent("orca"))
     }
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
@@ -135,7 +136,8 @@ final class DeepSeekHarnessTests: XCTestCase {
         try FileManager.default.removeItem(at: home)
         let reloaded = SessionStore(
             dataDirectory: store.dataDirectory, codexDirectory: store.codexDirectory,
-            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home)
+            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home,
+            orcaDirectory: root.appendingPathComponent("orca"))
         XCTAssertEqual(try reloaded.snapshot().sessions[0].openURL, expected)
         XCTAssertNil(try reloaded.snapshot().sessions[0].openUnavailableReason)
         XCTAssertEqual(try reloaded.refresh().sessions[0].openURL, expected)
@@ -154,7 +156,8 @@ final class DeepSeekHarnessTests: XCTestCase {
             to: store.dataDirectory.appendingPathComponent("index.json"))
         let reloaded = SessionStore(
             dataDirectory: store.dataDirectory, codexDirectory: store.codexDirectory,
-            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home)
+            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home,
+            orcaDirectory: root.appendingPathComponent("orca"))
         let expected = SourceOpening.deepSeekHarnessURL(sessionID: "session-fixture", dataDirectory: home)
         XCTAssertEqual(try reloaded.snapshot().sessions[0].openURL, expected)
         XCTAssertEqual(try reloaded.refresh().sessions[0].openURL, expected)
@@ -188,7 +191,8 @@ final class DeepSeekHarnessTests: XCTestCase {
             try store.snapshot().sources.first(where: { $0.id == "deepseek-harness" })?.status, "已关闭")
         let reloaded = SessionStore(
             dataDirectory: store.dataDirectory, codexDirectory: store.codexDirectory,
-            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home)
+            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home,
+            orcaDirectory: root.appendingPathComponent("orca"))
         XCTAssertFalse(try reloaded.configuration().deepSeekHarnessEnabled)
         XCTAssertFalse(try reloaded.configuration().codexEnabled)
         try reloaded.setSessionSource(.deepSeekHarness, enabled: true)

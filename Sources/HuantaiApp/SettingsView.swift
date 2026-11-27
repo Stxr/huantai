@@ -309,7 +309,9 @@ struct SettingsView: View {
                         ForEach(model.snapshot.sources, id: \.id) { source in
                             HStack(alignment: .top, spacing: 12) {
                                 icon(
-                                    source.id == "botmux" ? "bubble.left.and.bubble.right" : "terminal",
+                                    source.id == "botmux"
+                                        ? "bubble.left.and.bubble.right"
+                                        : source.id == "orca" ? "macwindow" : "terminal",
                                     color: .accentColor)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(source.name).font(.system(size: 12, weight: .medium))
@@ -396,12 +398,18 @@ struct SettingsView: View {
         let path = model.sessionDirectory(source)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let displayPath = path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        let symbol: String
+        switch source {
+        case .codex: symbol = "terminal"
+        case .deepSeekHarness: symbol = "sparkles"
+        case .orca: symbol = "macwindow"
+        }
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 model.setSessionSource(source, enabled: !model.sourceEnabled(source))
             } label: {
                 SettingsOptionRow(
-                    symbol: source == .codex ? "terminal" : "sparkles", title: source.title,
+                    symbol: symbol, title: source.title,
                     subtitle: model.sourceEnabled(source) ? "已启用 · 只读会话索引" : "已关闭",
                     selected: model.sourceEnabled(source))
             }
