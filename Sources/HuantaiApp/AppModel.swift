@@ -81,6 +81,8 @@ final class AppModel: ObservableObject {
     private var usageTimer: Timer?
     private var orcaWatcher: OrcaActivityWatcher?
     private var pendingOrcaRefresh = false
+    private var pendingFullRefresh = false
+    private var resolvingFreshFirst = false
     private var usageRefreshing = false
     private let servicesEnabled: Bool
 
@@ -159,6 +161,9 @@ final class AppModel: ObservableObject {
         }
         servicesEnabled = startServices
         guard startServices else { return }
+        taskHook.onTaskStateChanged = { [weak self] _, _ in
+            self?.refreshImmediately()
+        }
         let watcher = OrcaActivityWatcher { [weak self] in
             DispatchQueue.main.async { self?.refreshOrca() }
         }
@@ -437,16 +442,25 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.snapshot = result
                     self.refreshing = false
-                    self.drainPendingOrcaRefresh()
+                    self.drainPendingRefreshes()
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.notice = error.localizedDescription
                     self.refreshing = false
-                    self.drainPendingOrcaRefresh()
+                    self.drainPendingRefreshes()
                 }
             }
         }
+    }
+
+    func refreshImmediately() {
+        guard servicesEnabled else { return }
+        guard !refreshing else {
+            pendingFullRefresh = true
+            return
+        }
+        refresh()
     }
 
     func refreshOrca() {
@@ -463,21 +477,26 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.snapshot = result
                     self.refreshing = false
-                    self.drainPendingOrcaRefresh()
+                    self.drainPendingRefreshes()
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.refreshing = false
-                    self.drainPendingOrcaRefresh()
+                    self.drainPendingRefreshes()
                 }
             }
         }
     }
 
-    private func drainPendingOrcaRefresh() {
-        guard pendingOrcaRefresh else { return }
-        pendingOrcaRefresh = false
-        refreshOrca()
+    private func drainPendingRefreshes() {
+        if pendingFullRefresh {
+            pendingFullRefresh = false
+            pendingOrcaRefresh = false
+            refresh()
+        } else if pendingOrcaRefresh {
+            pendingOrcaRefresh = false
+            refreshOrca()
+        }
     }
 
     func toggleFavorite(_ session: SessionRecord) {
@@ -498,7 +517,44 @@ final class AppModel: ObservableObject {
     }
 
     func navigate(_ action: SessionNavigationAction) {
+        if action == .first && servicesEnabled {
+            refreshBeforeFirstNavigation()
+            return
+        }
         enqueueOpen(.shortcut(action))
+    }
+
+    /// Ensures ⌘⇧\ ("first session") resolves against freshly scanned local timestamps rather than a stale
+    /// periodic snapshot, with a tight timeout so keyboard navigation always stays snappy.
+    private func refreshBeforeFirstNavigation() {
+        guard !resolvingFreshFirst else { return }
+        resolvingFreshFirst = true
+        let finishLock = NSLock()
+        var completed = false
+        let finish: (IndexSnapshot?) -> Void = { [weak self] fresh in
+            finishLock.lock()
+            let alreadyCompleted = completed
+            completed = true
+            finishLock.unlock()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let fresh { self.snapshot = fresh }
+                guard !alreadyCompleted else { return }
+                self.resolvingFreshFirst = false
+                self.enqueueOpen(.shortcut(.first))
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.4) {
+            finish(nil)
+        }
+        queue.async { [weak self] in
+            guard let self else {
+                finish(nil)
+                return
+            }
+            let fresh = try? self.store.refresh()
+            finish(fresh)
+        }
     }
 
     func performShortcut(_ action: ShortcutAction) {

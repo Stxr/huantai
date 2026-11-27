@@ -354,6 +354,7 @@ final class TaskHookManager: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var errorMessage: String?
     let installation: CodexHookInstallation
+    var onTaskStateChanged: ((SessionSource, CodexTaskState) -> Void)?
     private let queue = DispatchQueue(label: "huantai.task-hooks", qos: .utility)
     private let audioQueue = DispatchQueue(label: "huantai.task-sounds", qos: .utility)
     private let playerLock = NSLock()
@@ -475,7 +476,10 @@ final class TaskHookManager: ObservableObject {
         timer.setEventHandler { [weak self] in
             guard let self, self.installation.configuration().enabled else { return }
             self.drainSignals(discard: false)
-            for event in self.monitor?.poll() ?? [] { self.play(event.state, source: .codex) }
+            for event in self.monitor?.poll() ?? [] {
+                self.play(event.state, source: .codex)
+                self.notifyTaskStateChanged(event.state, source: .codex)
+            }
         }
         timer.resume()
         self.timer = timer
@@ -520,6 +524,7 @@ final class TaskHookManager: ObservableObject {
                 deliveredOrder.append(key)
                 if deliveredOrder.count > 2048 { deliveredDSH.remove(deliveredOrder.removeFirst()) }
                 self.play(state, source: .deepSeekHarness)
+                self.notifyTaskStateChanged(state, source: .deepSeekHarness)
             } else if let path = signal["transcript"] as? String {
                 monitor?.includeTranscript(URL(fileURLWithPath: path))
             }
@@ -554,6 +559,12 @@ final class TaskHookManager: ObservableObject {
             player.terminate()
         }
         playerLock.unlock()
+    }
+
+    private func notifyTaskStateChanged(_ state: CodexTaskState, source: SessionSource) {
+        let handler = onTaskStateChanged
+        guard let handler else { return }
+        DispatchQueue.main.async { handler(source, state) }
     }
 
     private func play(_ state: CodexTaskState, source: SessionSource) {

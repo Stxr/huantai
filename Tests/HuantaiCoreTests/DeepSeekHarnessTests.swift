@@ -179,6 +179,34 @@ final class DeepSeekHarnessTests: XCTestCase {
         XCTAssertEqual(try store.refresh().scan?.bytesRead, 0)
     }
 
+    func testUnreadableArtifactsAreCachedByStampUntilModified() throws {
+        let directory = home.appendingPathComponent("sessions/project/corrupt-session")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let badFile = directory.appendingPathComponent("session.v4.jsonl")
+        try Data("not-valid-json\n".utf8).write(to: badFile)
+
+        let first = try store.refresh()
+        XCTAssertEqual(
+            first.sources.first(where: { $0.id == "deepseek-harness" })?.status,
+            "已读取 0 个会话；1 个记录格式不支持或不可读")
+
+        let warm = try store.refresh()
+        XCTAssertEqual(warm.scan?.unchangedFiles, 1)
+        XCTAssertEqual(warm.scan?.fullReadFiles, 0)
+        XCTAssertEqual(
+            warm.sources.first(where: { $0.id == "deepseek-harness" })?.status,
+            "已读取 0 个会话；1 个记录格式不支持或不可读")
+
+        // Replacing the corrupt file with a valid session invalidates the negative cache immediately.
+        try artifact("corrupt-session", version: 4, events: [reply("已修复", time: 5000)])
+        let recovered = try store.refresh()
+        XCTAssertEqual(recovered.sessions.count, 1)
+        XCTAssertEqual(recovered.sessions.first?.lastAIReplyPreview, "已修复")
+        XCTAssertEqual(
+            recovered.sources.first(where: { $0.id == "deepseek-harness" })?.status,
+            "已连接（只读）；1 个会话")
+    }
+
     func testDisableAndDirectorySettingsPersistAndKeepPreferences() throws {
         try artifact(events: [reply("合成回复", time: 2000)])
         let session = try XCTUnwrap(store.refresh().sessions.first)

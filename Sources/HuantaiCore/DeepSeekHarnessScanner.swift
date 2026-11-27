@@ -9,7 +9,8 @@ final class DeepSeekHarnessScanner {
     }
     private struct Cached {
         var stamp: Stamp
-        var session: SessionRecord
+        var session: SessionRecord?
+        var unreadable: Bool
     }
     private var cache: [String: Cached] = [:]
 
@@ -74,7 +75,8 @@ final class DeepSeekHarnessScanner {
                     modified: attributes[.modificationDate] as? Date,
                     inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value)
                 if let old = cache[url.path], old.stamp == stamp {
-                    sessions.append(old.session)
+                    if let session = old.session { sessions.append(session) }
+                    if old.unreadable { unreadable += 1 }
                     diagnostics.unchangedFiles += 1
                     continue
                 }
@@ -83,13 +85,22 @@ final class DeepSeekHarnessScanner {
                 let session = try Self.metadata(
                     in: data, version: artifact.version, directory: url.deletingLastPathComponent(),
                     dataRoot: home.resolvingSymlinksInPath().standardizedFileURL)
-                cache[url.path] = Cached(stamp: stamp, session: session)
+                cache[url.path] = Cached(stamp: stamp, session: session, unreadable: false)
                 sessions.append(session)
                 diagnostics.fullReadFiles += 1
                 diagnostics.bytesRead += UInt64(data.count)
             } catch {
                 unreadable += 1
-                if let old = cache[url.path] { sessions.append(old.session) }
+                let previousSession = cache[url.path]?.session
+                if let previousSession { sessions.append(previousSession) }
+                if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) {
+                    let failedStamp = Stamp(
+                        size: (attributes[.size] as? NSNumber)?.intValue ?? 0,
+                        modified: attributes[.modificationDate] as? Date,
+                        inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value)
+                    cache[url.path] = Cached(
+                        stamp: failedStamp, session: previousSession, unreadable: true)
+                }
             }
         }
         cache = cache.filter { seen.contains($0.key) }

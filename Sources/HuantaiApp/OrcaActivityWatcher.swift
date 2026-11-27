@@ -10,7 +10,7 @@ final class OrcaActivityWatcher {
     private let debounceInterval: TimeInterval
     private let onChange: () -> Void
 
-    init(debounceInterval: TimeInterval = 0.25, onChange: @escaping () -> Void) {
+    init(debounceInterval: TimeInterval = 0.08, onChange: @escaping () -> Void) {
         self.debounceInterval = debounceInterval
         self.onChange = onChange
     }
