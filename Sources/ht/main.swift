@@ -1,6 +1,9 @@
 import AppKit
+import Darwin
 import Foundation
 import HuantaiCore
+
+signal(SIGPIPE, SIG_IGN)
 
 let help = """
     换台 ht — 本地只读会话索引

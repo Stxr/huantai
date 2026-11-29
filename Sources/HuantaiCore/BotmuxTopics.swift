@@ -98,16 +98,8 @@ final class BotmuxTopics: @unchecked Sendable {
 
 private enum LarkTopicLookup {
     static func fetch(_ roots: [String]) throws -> Data {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var directories = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(
-            String.init)
-        directories += [home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
-        let nvm = URL(fileURLWithPath: home + "/.local/share/nvm")
-        directories +=
-            ((try? FileManager.default.contentsOfDirectory(at: nvm, includingPropertiesForKeys: nil)) ?? [])
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }.map {
-                $0.appendingPathComponent("bin").path
-            }
+        let environment = ProcessInfo.processInfo.environment
+        let directories = CLIEnvironment.searchDirectories(in: environment)
         guard
             let executable = directories.map({ $0 + "/lark-cli" }).first(where: {
                 FileManager.default.isExecutableFile(atPath: $0)
@@ -122,9 +114,8 @@ private enum LarkTopicLookup {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = directories.joined(separator: ":")
-        process.environment = environment
+        process.environment = CLIEnvironment.forExecutable(
+            URL(fileURLWithPath: executable), inheriting: environment)
         try process.run()
         defer {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }

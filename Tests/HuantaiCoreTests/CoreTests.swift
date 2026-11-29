@@ -731,4 +731,35 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(
             UsageProjection.calculate(window: window, now: date("2026-01-01T00:00:00Z")).estimatedEndPercent)
     }
+
+    func testUnchangedRefreshSkipsRewritingIndexFile() throws {
+        try addThread("steady", events: [message("2026-01-01T00:00:00Z")])
+        let instance = store()
+        _ = try instance.refresh()
+        let indexFile = index.appendingPathComponent("index.json")
+        let before = try FileManager.default.attributesOfItem(atPath: indexFile.path)
+        let beforeInode = (before[.systemFileNumber] as? NSNumber)?.uint64Value
+        let beforeModified = before[.modificationDate] as? Date
+
+        let second = try instance.refresh()
+        XCTAssertEqual(second.sessions.map(\.id), ["steady"])
+        let after = try FileManager.default.attributesOfItem(atPath: indexFile.path)
+        XCTAssertEqual((after[.systemFileNumber] as? NSNumber)?.uint64Value, beforeInode)
+        XCTAssertEqual(after[.modificationDate] as? Date, beforeModified)
+    }
+
+    func testWALDatabaseWithoutSidecarStillReadsCleanly() throws {
+        try addThread("wal-clean", events: [message("2026-01-01T00:00:00Z")])
+        let dbPath = codex.appendingPathComponent("state_5.sqlite").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+        try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+
+        let snapshot = try store().refresh()
+        XCTAssertEqual(snapshot.sessions.map(\.id), ["wal-clean"])
+    }
 }

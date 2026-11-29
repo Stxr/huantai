@@ -5,17 +5,26 @@ import Foundation
 /// It runs only `agy --print /usage --output-format json`, discards stderr, never reads
 /// credential files, never starts login, and never persists raw service descriptions.
 public struct AgyQuotaClient: Sendable {
-    public init() {}
+    private let environment: [String: String]
+
+    public init() {
+        environment = ProcessInfo.processInfo.environment
+    }
+
+    init(environment: [String: String]) {
+        self.environment = environment
+    }
 
     public func fetch(executable: URL? = nil, timeout: TimeInterval = 20) throws -> AgyUsageSummary {
         guard timeout.isFinite, timeout > 0 else { throw AgyQuotaError.invalidTimeout }
-        let executable = try executable ?? Self.findExecutable()
+        let executable = try executable ?? Self.findExecutable(environment: environment)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw AgyQuotaError.executableUnavailable
         }
         let process = Process()
         let output = Pipe()
         process.executableURL = executable
+        process.environment = CLIEnvironment.forExecutable(executable, inheriting: environment)
         process.arguments = ["--print", "/usage", "--output-format", "json"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
@@ -70,7 +79,7 @@ public struct AgyQuotaClient: Sendable {
             source: "agy-cli")
     }
 
-    private static func findExecutable() throws -> URL {
+    private static func findExecutable(environment: [String: String]) throws -> URL {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let candidates = [
             home.appendingPathComponent(".local/bin/agy").path,
@@ -80,13 +89,10 @@ public struct AgyQuotaClient: Sendable {
         if let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
             return URL(fileURLWithPath: path)
         }
-        // Inspect only PATH; never inspect authentication environment variables.
-        if let searchPath = getenv("PATH") {
-            for directory in String(cString: searchPath).split(separator: ":") where !directory.isEmpty {
-                let candidate = URL(fileURLWithPath: String(directory), isDirectory: true)
-                    .appendingPathComponent("agy")
-                if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
-            }
+        for directory in CLIEnvironment.searchDirectories(in: environment) {
+            let candidate = URL(fileURLWithPath: directory, isDirectory: true)
+                .appendingPathComponent("agy")
+            if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
         }
         throw AgyQuotaError.executableUnavailable
     }

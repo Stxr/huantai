@@ -5,20 +5,31 @@ import Foundation
 /// and account/rateLimits/read. It never starts login, reads credential files, starts a turn,
 /// consumes resets, persists raw responses or logs app-server output.
 public struct CodexRateLimitsClient: Sendable {
-    public init() {}
+    private let environment: [String: String]
+
+    public init() {
+        environment = ProcessInfo.processInfo.environment
+    }
+
+    init(environment: [String: String]) {
+        self.environment = environment
+    }
 
     public func fetch(
         executable: URL? = nil, timeout: TimeInterval = 15, includeResetCreditDetails: Bool = true
     ) throws -> UsageSummary {
         guard timeout.isFinite, timeout > 0 else { throw CodexRateLimitsError.invalidTimeout }
-        let executable = try executable ?? Self.findExecutable()
+        let executable = try executable ?? Self.findExecutable(environment: environment)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw CodexRateLimitsError.executableUnavailable
         }
         let process = Process()
         let input = Pipe()
         let output = Pipe()
+        // Prevent SIGPIPE if the child exits and closes stdin before our JSON-RPC writes complete.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.executableURL = executable
+        process.environment = CLIEnvironment.forExecutable(executable, inheriting: environment)
         process.arguments = ["app-server", "-c", "analytics.enabled=false"]
         process.standardInput = input
         process.standardOutput = output
@@ -72,7 +83,7 @@ public struct CodexRateLimitsClient: Sendable {
         return payload.summary(observedAt: Date())
     }
 
-    private static func findExecutable() throws -> URL {
+    private static func findExecutable(environment: [String: String]) throws -> URL {
         let bundled = SourceOpening.codexApplication()?.appendingPathComponent(
             "Contents/Resources/codex-cli/bin/codex"
         ).path
@@ -80,13 +91,11 @@ public struct CodexRateLimitsClient: Sendable {
         if let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
             return URL(fileURLWithPath: path)
         }
-        // Inspect only PATH; never inspect authentication environment variables.
-        if let searchPath = getenv("PATH") {
-            for directory in String(cString: searchPath).split(separator: ":") where !directory.isEmpty {
-                let candidate = URL(fileURLWithPath: String(directory), isDirectory: true)
-                    .appendingPathComponent("codex")
-                if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
-            }
+        // Use the same PATH for finding Codex and resolving its launcher runtime (for example, Node).
+        for directory in CLIEnvironment.searchDirectories(in: environment) {
+            let candidate = URL(fileURLWithPath: directory, isDirectory: true)
+                .appendingPathComponent("codex")
+            if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
         }
         throw CodexRateLimitsError.executableUnavailable
     }

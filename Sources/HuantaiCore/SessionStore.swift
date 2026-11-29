@@ -17,6 +17,7 @@ public final class SessionStore: @unchecked Sendable {
     private let usageMutex = NSLock()
     private let fileManager = FileManager.default
     private var decodedFiles: [String: (stamp: FileStamp, value: Any)] = [:]
+    private var cachedLocalMetadata: (stamp: LocalMetadataStamp, threads: [ThreadMetadata])?
 
     public init(
         dataDirectory: URL? = nil, codexDirectory: URL? = nil, botmuxDirectory: URL? = nil,
@@ -80,6 +81,8 @@ public final class SessionStore: @unchecked Sendable {
                 needsFullRefresh = true
                 return nil
             }
+            let previousSessions = snapshot.sessions
+            let previousSources = snapshot.sources
             let preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
             var diagnostics = ScanDiagnostics()
             let root = orcaRoot(configuration)
@@ -148,10 +151,11 @@ public final class SessionStore: @unchecked Sendable {
             } else {
                 snapshot.sources.append(status)
             }
-            snapshot.updatedAt = Date()
+            let changed = snapshot.sessions != previousSessions || snapshot.sources != previousSources
+            if changed { snapshot.updatedAt = Date() }
             diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
             snapshot.scan = diagnostics
-            try save(snapshot, name: "index.json")
+            if changed { try save(snapshot, name: "index.json") }
             snapshot.scan?.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
             decodedFiles["index.json"]?.value = snapshot
             return snapshot
@@ -437,12 +441,20 @@ public final class SessionStore: @unchecked Sendable {
             }
             let usage = cachedUsage()
             if nextCache != cached { try save(nextCache, name: "reply-cache.json") }
+            let previousSnapshot = try? load(IndexSnapshot.self, name: "index.json")
+            let sortedSessions = sessions.sorted(by: SessionRecord.aiReplyOrder)
+            let unchanged =
+                previousSnapshot.map {
+                    $0.sessions == sortedSessions && $0.sources == sources && $0.usage == usage
+                } ?? false
             if metadataFresh { snapshotDate = Date() }
             diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
             var snapshot = IndexSnapshot(
-                sessions: sessions.sorted(by: SessionRecord.aiReplyOrder),
-                usage: usage, sources: sources, updatedAt: snapshotDate, scan: diagnostics)
-            try save(snapshot, name: "index.json")
+                sessions: sortedSessions,
+                usage: usage, sources: sources,
+                updatedAt: unchanged ? previousSnapshot!.updatedAt : snapshotDate,
+                scan: diagnostics)
+            if !unchanged { try save(snapshot, name: "index.json") }
             // Returned/shared in-process metrics include encoding and persistence as well.
             snapshot.scan?.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
             decodedFiles["index.json"]?.value = snapshot
@@ -1017,25 +1029,27 @@ public final class SessionStore: @unchecked Sendable {
         guard fileManager.fileExists(atPath: dbURL.path),
             (try? dbURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true
         else {
+            cachedLocalMetadata = nil
             throw HuantaiError.sourceUnavailable("本地 Codex 索引不存在或是软链接")
         }
-        var database: OpaquePointer?
-        guard
-            sqlite3_open_v2(dbURL.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
-                == SQLITE_OK,
-            let database
-        else {
-            if let database { sqlite3_close(database) }
-            throw HuantaiError.sourceUnavailable("本地 Codex 索引不可读")
+        let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
+        let indexURL = root.appendingPathComponent("session_index.jsonl")
+        let stamp = (try? FileStamp(url: dbURL)).map { dbStamp in
+            LocalMetadataStamp(
+                dbPath: dbURL.path,
+                db: dbStamp,
+                wal: try? FileStamp(url: walURL),
+                sessionIndex: try? FileStamp(url: indexURL))
         }
-        defer { sqlite3_close(database) }
-        sqlite3_busy_timeout(database, 2000)
-        var statement: OpaquePointer?
+        if let stamp, let cached = cachedLocalMetadata, cached.stamp == stamp {
+            return cached.threads
+        }
         let query = "SELECT id, title, cwd, source, rollout_path FROM threads"
-        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK, let statement else {
-            throw HuantaiError.sourceUnavailable("本地 Codex 元数据格式暂不支持")
+        let (database, statement) = try openLocalMetadataQuery(dbURL: dbURL, walURL: walURL, query: query)
+        defer {
+            sqlite3_finalize(statement)
+            sqlite3_close(database)
         }
-        defer { sqlite3_finalize(statement) }
         let displayTitles = readCodexDisplayTitles(in: root)
         var threads: [ThreadMetadata] = []
         func column(_ index: Int32) -> String {
@@ -1054,7 +1068,47 @@ public final class SessionStore: @unchecked Sendable {
             step = sqlite3_step(statement)
         }
         guard step == SQLITE_DONE else { throw HuantaiError.sourceUnavailable("读取会话元数据失败") }
+        if let stamp { cachedLocalMetadata = (stamp, threads) }
         return threads
+    }
+
+    private func openLocalMetadataQuery(
+        dbURL: URL, walURL: URL, query: String
+    ) throws -> (OpaquePointer, OpaquePointer) {
+        func openAndPrepare(filename: String, flags: Int32) -> (OpaquePointer, OpaquePointer)? {
+            var database: OpaquePointer?
+            guard sqlite3_open_v2(filename, &database, flags, nil) == SQLITE_OK, let database else {
+                if let database { sqlite3_close(database) }
+                return nil
+            }
+            sqlite3_busy_timeout(database, 2000)
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK, let statement else {
+                sqlite3_close(database)
+                return nil
+            }
+            return (database, statement)
+        }
+        if let opened = openAndPrepare(
+            filename: dbURL.path, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX)
+        {
+            return opened
+        }
+        // A cleanly closed WAL-mode database without a -wal sidecar fails under plain SQLITE_OPEN_READONLY
+        // because SQLite cannot create a -shm file; reading it as immutable avoids both failure and disk writes.
+        if !fileManager.fileExists(atPath: walURL.path) {
+            var components = URLComponents()
+            components.scheme = "file"
+            components.path = dbURL.path
+            components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
+            if let uri = components.string,
+                let opened = openAndPrepare(
+                    filename: uri, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI)
+            {
+                return opened
+            }
+        }
+        throw HuantaiError.sourceUnavailable("本地 Codex 索引不可读或元数据格式暂不支持")
     }
 
     /// Only display and routing metadata is selected; private JSON rows are never loaded.
@@ -1214,6 +1268,13 @@ public final class SessionStore: @unchecked Sendable {
         try encoder.encode(value).write(to: url, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         decodedFiles[name] = (try FileStamp(url: url), value)
+    }
+
+    private struct LocalMetadataStamp: Equatable {
+        var dbPath: String
+        var db: FileStamp
+        var wal: FileStamp?
+        var sessionIndex: FileStamp?
     }
 
     private struct FileStamp: Equatable {

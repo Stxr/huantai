@@ -99,6 +99,12 @@ struct QuotaSummaryView: View {
             }
             .font(.system(size: 10))
             .foregroundStyle(.secondary)
+            if usage.status.hasPrefix("额度刷新失败") {
+                Label("刷新失败 · 显示上次读取", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .help(usage.status)
+            }
         }
         .help(
             usage.status

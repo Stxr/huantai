@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A marked, passive Cordis plugin insertion in DSH's machine-wide patch layer.
@@ -153,6 +154,7 @@ struct DeepSeekHarnessHookInstallation {
                 process.environment = environment
             }
             let pipe = Pipe()
+            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             process.standardInput = pipe
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice

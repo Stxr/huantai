@@ -61,6 +61,43 @@ final class CodexRateLimitsClientTests: XCTestCase {
         XCTAssertFalse(persisted.contains("SYNTHETIC_HOME"))
     }
 
+    func testDesktopEnvironmentResolvesLauncherRuntimeWithoutShellPath() throws {
+        let response = """
+            {"id":2,"result":{"rateLimits":{"secondary":{"usedPercent":32,"windowDurationMins":10080,"resetsAt":1795015570}}}}
+            """
+        let launcher = try executable(response: response)
+        let script = try String(contentsOf: launcher, encoding: .utf8)
+            .replacingOccurrences(of: "#!/bin/sh", with: "#!/usr/bin/env huantai-synthetic-runtime")
+        try Data(script.utf8).write(to: launcher)
+        let runtime = root.appendingPathComponent("huantai-synthetic-runtime")
+        try Data("#!/bin/sh\nexec /bin/sh \"$@\"\n".utf8).write(to: runtime)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtime.path)
+
+        for environment in [["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], [:]] {
+            let summary = try CodexRateLimitsClient(environment: environment).fetch(
+                executable: launcher, timeout: 2)
+            XCTAssertEqual(summary.weekly?.usedPercent, 32)
+            let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+            XCTAssertEqual(
+                UsageDate.resetText(resetsAt: summary.weekly?.resetsAt, timeZone: zone),
+                "11-18(周三) 23:26 重置")
+        }
+    }
+
+    func testCLIEnvironmentIncludesDesktopRuntimePathsAndPreservesInheritedSettings() {
+        let environment = CLIEnvironment.forExecutable(
+            root.appendingPathComponent("codex"),
+            inheriting: ["PATH": "/fixture/bin:/usr/bin:/fixture/bin", "SYNTHETIC_SETTING": "preserved"])
+        let directories = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
+        XCTAssertEqual(directories.first, root.path)
+        XCTAssertEqual(directories.dropFirst().first, "/fixture/bin")
+        XCTAssertTrue(directories.contains("/opt/homebrew/bin"))
+        XCTAssertTrue(directories.contains("/usr/local/bin"))
+        XCTAssertTrue(directories.contains("/bin"))
+        XCTAssertEqual(directories.count, Set(directories).count)
+        XCTAssertEqual(environment["SYNTHETIC_SETTING"], "preserved")
+    }
+
     func testResetCreditExpirationKeepsNullUnknownAndIncompleteDetailsDistinct() throws {
         let response =
             #"{"id":2,"result":{"rateLimitResetCredits":{"availableCount":"5","credits":[{"id":"PRIVATE_CARD","title":"PRIVATE_TITLE","expiresAt":1791520200},{"expiresAt":null},{},{"expiresAt":-1}]}}}"#
@@ -169,6 +206,31 @@ final class CodexRateLimitsClientTests: XCTestCase {
         }
         XCTAssertThrowsError(try CodexRateLimitsClient().fetch(timeout: 0)) { error in
             XCTAssertEqual(error as? CodexRateLimitsError, .invalidTimeout)
+        }
+    }
+
+    func testBrokenPipeAfterHandshakeReturnsErrorInsteadOfKillingProcess() throws {
+        let url = root.appendingPathComponent("closes-stdin-early")
+        let script = """
+            #!/bin/sh
+            IFS= read -r _
+            printf '%s\\n' '{"id":1,"result":{"userAgent":"synthetic"}}'
+            exec 0<&-
+            exit 127
+            """
+        try Data(script.utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        for _ in 0..<10 {
+            XCTAssertThrowsError(try CodexRateLimitsClient().fetch(executable: url, timeout: 2)) { error in
+                guard let clientError = error as? CodexRateLimitsError else {
+                    XCTFail("Unexpected error: \(error)")
+                    return
+                }
+                switch clientError {
+                case .transportFailed, .processExited: break
+                default: XCTFail("Unexpected client error: \(clientError)")
+                }
+            }
         }
     }
 }
