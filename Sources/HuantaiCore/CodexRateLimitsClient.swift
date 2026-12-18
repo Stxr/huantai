@@ -80,7 +80,8 @@ public struct CodexRateLimitsClient: Sendable {
         let payload = try receive(
             id: 2, descriptor: descriptor, buffer: &buffer,
             deadline: deadline, process: process)
-        return payload.summary(observedAt: Date())
+        return payload.summary(
+            observedAt: Date(), status: "Codex app-server 实时读取", source: "codex-app-server")
     }
 
     private static func findExecutable(environment: [String: String]) throws -> URL {
@@ -111,7 +112,7 @@ public struct CodexRateLimitsClient: Sendable {
     private func receive(
         id: Int, descriptor: Int32, buffer: inout Data,
         deadline: TimeInterval, process: Process
-    ) throws -> Payload {
+    ) throws -> CodexUsagePayload {
         while ProcessInfo.processInfo.systemUptime < deadline {
             while let boundary = buffer.firstIndex(of: 10) {
                 let line = Data(buffer.prefix(upTo: boundary))
@@ -158,7 +159,7 @@ public struct CodexRateLimitsClient: Sendable {
     private struct Reply: Decodable {
         var id: Int?
         var method: String?
-        var result: Payload?
+        var result: CodexUsagePayload?
         var error: RPCError?
         enum CodingKeys: String, CodingKey { case id, method, result, error }
         init(from decoder: Decoder) throws {
@@ -171,7 +172,7 @@ public struct CodexRateLimitsClient: Sendable {
                 id = nil
             }
             method = try container.decodeIfPresent(String.self, forKey: .method)
-            result = try container.decodeIfPresent(Payload.self, forKey: .result)
+            result = try container.decodeIfPresent(CodexUsagePayload.self, forKey: .result)
             error = try container.decodeIfPresent(RPCError.self, forKey: .error)
         }
     }
@@ -189,44 +190,6 @@ public struct CodexRateLimitsClient: Sendable {
             ]
             .contains(where: { message.contains($0) })
         }
-    }
-    private struct Payload: Decodable {
-        var rateLimits: Limits?
-        var rateLimitsByLimitId: [String: Limits]?
-        var rateLimitResetCredits: ResetCreditsPayload?
-
-        func summary(observedAt: Date) -> UsageSummary {
-            let limits: Limits? = rateLimitsByLimitId?["codex"] ?? rateLimits
-            let candidates: [Window?] = [limits?.primary, limits?.secondary]
-            var weekly: UsageWindow?
-            let latestRepresentableReset = Date.distantFuture.timeIntervalSince1970
-            for candidate in candidates {
-                guard let window = candidate, let duration = window.windowDurationMins,
-                    duration == 10080, window.usedPercent.isFinite,
-                    window.usedPercent >= 0, window.usedPercent <= 100,
-                    let reset = window.resetsAt, reset.isFinite, reset > 0,
-                    reset <= latestRepresentableReset
-                else { continue }
-                weekly = UsageWindow(
-                    usedPercent: window.usedPercent, windowDurationMins: duration,
-                    resetsAt: Date(timeIntervalSince1970: reset))
-                break
-            }
-            return UsageSummary(
-                weekly: weekly, resetCount: rateLimitResetCredits?.availableCount,
-                resetCredits: rateLimitResetCredits?.credits,
-                observedAt: observedAt,
-                status: "Codex app-server 实时读取", source: "codex-app-server")
-        }
-    }
-    private struct Limits: Decodable {
-        var primary: Window?
-        var secondary: Window?
-    }
-    private struct Window: Decodable {
-        var usedPercent: Double
-        var windowDurationMins: Int?
-        var resetsAt: Double?
     }
 }
 

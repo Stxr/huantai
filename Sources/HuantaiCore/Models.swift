@@ -161,6 +161,9 @@ public enum QuotaTrackingSource: String, CaseIterable, Identifiable, Codable, Se
 
 public struct UsageSummary: Codable, Sendable, Equatable {
     public var weekly: UsageWindow?
+    public var credits: CodexCredits?
+    var creditsOpeningBalance: Double?
+    var creditsRefreshFailed: Bool?
     public var resetCount: Int?
     public var resetCredits: [ResetCreditExpiry]?
     public var observedAt: Date?
@@ -168,11 +171,12 @@ public struct UsageSummary: Codable, Sendable, Equatable {
     public var source: String?
     public var agy: AgyUsageSummary?
     public init(
-        weekly: UsageWindow? = nil, resetCount: Int? = nil, resetCredits: [ResetCreditExpiry]? = nil,
-        observedAt: Date? = nil,
+        weekly: UsageWindow? = nil, credits: CodexCredits? = nil, resetCount: Int? = nil,
+        resetCredits: [ResetCreditExpiry]? = nil, observedAt: Date? = nil,
         status: String = "未连接用量来源", source: String? = nil, agy: AgyUsageSummary? = nil
     ) {
         self.weekly = weekly
+        self.credits = credits
         self.resetCount = resetCount
         self.resetCredits = resetCredits
         self.observedAt = observedAt

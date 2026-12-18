@@ -67,6 +67,7 @@ struct PopoverView: View {
             }
             QuotaSummaryView(
                 usage: model.snapshot.usage,
+                creditsLastDay: model.creditsLastDay,
                 selectedTab: model.usagePanelTab,
                 onSelectTab: { model.setUsagePanelTab($0) }
             )
