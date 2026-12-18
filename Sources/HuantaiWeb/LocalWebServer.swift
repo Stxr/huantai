@@ -31,7 +31,8 @@ public final class LocalWebServer {
         self.router = WebRequestRouter(
             port: port, token: token,
             getSnapshot: {
-                try WebSnapshotEncoder.encode(store.snapshot())
+                try WebSnapshotEncoder.encode(
+                    store.snapshot(), creditsLastDay: CodexCreditBudget.lastDay(in: .standard))
             },
             setFavorite: { id, value in
                 try store.setFavorite(id: id, value: value)
@@ -181,7 +182,8 @@ public final class LocalWebServer {
 
 /// Keep reply-date precision and ordering identical to the shared local index.
 enum WebSnapshotEncoder {
-    static func encode(_ value: IndexSnapshot, now: Date = Date()) throws -> Data {
+    static func encode(_ value: IndexSnapshot, now: Date = Date(), creditsLastDay: Date? = nil) throws -> Data
+    {
         var snapshot = value
         snapshot.sessions = snapshot.filteredSessions(includeCompleted: true)
         var agyProjections: [String: UsageProjection] = [:]
@@ -191,12 +193,14 @@ enum WebSnapshotEncoder {
         struct Envelope: Encodable {
             let snapshot: IndexSnapshot
             let usageProjection: UsageProjection
+            let creditGuidance: String?
             let agyProjections: [String: UsageProjection]
         }
         return try HuantaiJSON.encoder().encode(
             Envelope(
                 snapshot: snapshot,
                 usageProjection: .calculate(window: snapshot.usage.weekly, now: now),
+                creditGuidance: snapshot.usage.creditBudget(through: creditsLastDay, now: now)?.displayText,
                 agyProjections: agyProjections))
     }
 }

@@ -744,9 +744,11 @@ public final class SessionStore: @unchecked Sendable {
             switch codexResult {
             case .success(let summary):
                 merged = summary
+                merged.recordCreditsOpening(from: previous)
             case .failure(let error):
                 codexError = error
                 merged = previous
+                if previous.credits != nil { merged.creditsRefreshFailed = true }
                 merged.status =
                     previous.observedAt == nil
                     ? "额度读取失败：" + error.localizedDescription

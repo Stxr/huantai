@@ -209,11 +209,13 @@ final class MenuBarIconTests: XCTestCase {
                     AgyUsageGroup(
                         id: "gemini", name: "Gemini Models",
                         weekly: UsageWindow(usedPercent: 25, windowDurationMins: 10080, resetsAt: date(8)),
-                        fiveHour: UsageWindow(usedPercent: 10, windowDurationMins: 300, resetsAt: date(3, hour: 15))),
+                        fiveHour: UsageWindow(
+                            usedPercent: 10, windowDurationMins: 300, resetsAt: date(3, hour: 15))),
                     AgyUsageGroup(
                         id: "claude-gpt", name: "Claude and GPT models",
                         weekly: UsageWindow(usedPercent: 60, windowDurationMins: 10080, resetsAt: date(8)),
-                        fiveHour: UsageWindow(usedPercent: 30, windowDurationMins: 300, resetsAt: date(3, hour: 14))),
+                        fiveHour: UsageWindow(
+                            usedPercent: 30, windowDurationMins: 300, resetsAt: date(3, hour: 14))),
                 ],
                 observedAt: date(3, hour: 12), status: "AGY CLI 实时读取", source: "agy-cli"))
 
@@ -231,11 +233,17 @@ final class MenuBarIconTests: XCTestCase {
         let model = AppModel(startServices: false, preferences: preferences)
         XCTAssertEqual(model.menuBarQuotaSource, .codex)
         XCTAssertEqual(model.usagePanelTab, .codex)
+        XCTAssertNil(model.creditsLastDay)
+        let today = Date()
+        model.setCreditsLastDay(today)
         model.setMenuBarQuotaSource(.agyGemini)
         model.setUsagePanelTab(.agy)
         let reloaded = AppModel(startServices: false, preferences: preferences)
         XCTAssertEqual(reloaded.menuBarQuotaSource, .agyGemini)
         XCTAssertEqual(reloaded.usagePanelTab, .agy)
+        XCTAssertEqual(reloaded.creditsLastDay, Calendar.current.startOfDay(for: today))
+        reloaded.setCreditsLastDay(nil)
+        XCTAssertNil(preferences.object(forKey: "codexCreditsLastDay"))
     }
 
     @MainActor

@@ -45,6 +45,7 @@ enum WebAssets {
                   <span id="budget-mark" class="marker budget" hidden></span>
                 </div>
                 <div class="usage-notes"><span id="usage-note" class="muted">等待真实用量来源</span><span id="reset-count">重置时间未连接</span></div>
+                <div id="codex-credits" class="usage-notes" hidden></div>
                 <div id="reset-credits" class="reset-credits" aria-label="额度重置卡"></div>
               </div>
               <div id="agy-usage-panel" class="agy-groups" hidden></div>
@@ -177,6 +178,7 @@ enum WebAssets {
         const $ = id => document.getElementById(id);
         let snapshot = null;
         let projection = null;
+        let creditGuidance = null;
         let agyProjections = {};
         let usageTab = 'codex';
         let favoritesOnly = true;
@@ -396,6 +398,9 @@ enum WebAssets {
           if (!connected) notes.push('等待真实周用量来源');
           $('usage-note').textContent = notes.join(' · ');
           renderResetDate();
+          const balance = HuantaiViewModel.creditsValue(usage.credits);
+          $('codex-credits').hidden = balance === null;
+          $('codex-credits').textContent = balance === null ? '' : ['Credits 余额 ' + balance, creditGuidance].filter(Boolean).join(' · ');
           $('reset-credits').replaceChildren(...HuantaiViewModel.resetCreditRows(usage).map(text => create('div',null,text)));
           renderAgyUsage(usage);
           const observed = dateValue(isAgy ? usage.agy?.observedAt : usage.observedAt);
@@ -423,6 +428,7 @@ enum WebAssets {
             if (!response.ok) throw new Error('无法读取本机索引。请检查换台 App 是否正在运行。');
             const value = await response.json();
             if (!value.snapshot || !Array.isArray(value.snapshot.sessions)) throw new Error('索引格式无效，请重新启动换台。');
+            creditGuidance = value.creditGuidance;
             snapshot = value.snapshot; projection = value.usageProjection; agyProjections = value.agyProjections || {}; renderFilters(); renderUsage(); renderSessions(); renderSources(); setError('');
           } catch (error) { setError(error.message || '本机服务暂时不可用。'); }
           finally { loading = false; $('refresh').disabled = false; }

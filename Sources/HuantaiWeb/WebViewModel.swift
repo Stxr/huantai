@@ -45,6 +45,13 @@ extension WebAssets {
             const date = new Date(stamp), weekday = ['周日','周一','周二','周三','周四','周五','周六'][date.getDay()];
             return `${date.getMonth()+1}-${date.getDate()}(${weekday})重置`;
           }
+          function creditsValue(credits) {
+            if (credits?.unlimited === true) return '不限量';
+            const amount = credits?.balance;
+            if (!Number.isFinite(amount) || amount < 0) return null;
+            if (amount > 0 && amount < 1) return '<1';
+            return amount.toLocaleString('en-US', {maximumFractionDigits:0});
+          }
           function resetCreditRows(usage = {}) {
             const count = Number.isSafeInteger(usage.resetCount) && usage.resetCount >= 0 ? usage.resetCount : null;
             const rows = [];
@@ -123,6 +130,7 @@ extension WebAssets {
               [live ? '额度读取时间' : '快照导入时间',dateValue(usage.observedAt) === null ? '尚无读取记录' : `${fullTimestamp(usage.observedAt)}${live ? '（定时读取）' : '（非实时）'}`],
               ['窗口长度',duration === null ? '未连接' : `${duration} 分钟${duration === 10080 ? '（7 天）' : ''}`],
               ['窗口重置点',connected ? fullTimestamp(weekly.resetsAt) : '未连接'],
+              ['Credits 余额',creditsValue(usage.credits) ?? '未提供'],
               ['可用重置次数',resetCount ? `${usage.resetCount} 次（${live ? '账户接口' : '已导入快照'}）` : '未连接'],
               ['重置卡有效期',Array.isArray(usage.resetCredits) ? '账户接口提供的可用卡明细；可能不完整' : '明细未提供'],
               ['AGY 额度接口',agyLive ? 'AGY CLI（现有授权，只读）' : (agy?.status || '未连接')],
@@ -131,7 +139,7 @@ extension WebAssets {
               ['参考预算','用户自定参考节奏，非官方日限额'],
             ];
           }
-          return {metadataValue,filterSessions,availableValues,fullTimestamp,usageConnectionRows,resetCountdown,resetDate,resetCreditRows,validatedOpenURL};
+          return {metadataValue,filterSessions,availableValues,fullTimestamp,usageConnectionRows,resetCountdown,resetDate,creditsValue,resetCreditRows,validatedOpenURL};
         })();
         """#
 }
