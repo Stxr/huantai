@@ -37,6 +37,22 @@ func writeJSON<T: Encodable>(_ value: T) throws {
     print(String(decoding: try encoder.encode(value), as: UTF8.self))
 }
 
+private func printCredits(_ usage: UsageSummary) {
+    guard let credits = usage.credits else { return }
+    let balance = "Credits 余额 " + credits.displayValue
+    // An isolated CLI store should not inherit the installed app's personal plan.
+    let preferences =
+        Bundle.main.bundleIdentifier == "local.huantai.app"
+        ? UserDefaults.standard : UserDefaults(suiteName: "local.huantai.app")
+    guard ProcessInfo.processInfo.environment["HUANTAI_HOME"] == nil, let preferences,
+        let budget = usage.creditBudget(through: CodexCreditBudget.lastDay(in: preferences))
+    else {
+        print(balance)
+        return
+    }
+    print(balance + " · " + budget.displayText)
+}
+
 func chooseSession(_ id: String, from snapshot: IndexSnapshot) throws -> SessionRecord {
     if let exact = snapshot.sessions.first(where: { $0.id == id }) { return exact }
     let matches = snapshot.sessions.filter { $0.id.hasPrefix(id) }
@@ -213,6 +229,7 @@ func run() throws {
                 try writeJSON(usage)
             } else {
                 print("Codex：\(usage.status)")
+                printCredits(usage)
                 if let agy = usage.agy {
                     print("AGY：\(agy.status)")
                 }
@@ -226,11 +243,12 @@ func run() throws {
             if json { try writeJSON(summary) } else { print("已导入官方格式离线快照；非实时账户连接。") }
         } else {
             guard args.isEmpty else { throw HuantaiError.invalidConfiguration("用法：ht usage [--json]") }
-            let usage = try store.snapshot().usage
+            let usage = store.cachedUsage()
             if json {
                 try writeJSON(usage)
             } else {
                 print("Codex：\(usage.status)")
+                printCredits(usage)
                 if let window = usage.weekly {
                     print(
                         "周窗口已用 \(String(format: "%.1f", window.usedPercent))%；\(UsageDate.resetText(resetsAt: window.resetsAt))"
@@ -273,7 +291,8 @@ func run() throws {
                                 "5h 剩余 \(String(format: "%.1f", remaining))%（\(UsageDate.shortResetTimeText(resetsAt: fiveHour.resetsAt))）"
                             )
                         }
-                        print("  \(group.displayName)：\(parts.isEmpty ? "暂无窗口数据" : parts.joined(separator: "；"))")
+                        let details = parts.isEmpty ? "暂无窗口数据" : parts.joined(separator: "；")
+                        print("  \(group.displayName)：\(details)")
                     }
                 }
             }

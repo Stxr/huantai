@@ -22,6 +22,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var menuBarIconMode: MenuBarIconMode
     @Published private(set) var menuBarQuotaSource: QuotaTrackingSource
     @Published private(set) var usagePanelTab: UsagePanelTab
+    @Published private(set) var creditsLastDay: Date?
     @Published private(set) var favoritesOnly: Bool
     @Published private(set) var sessionRecency: SessionRecency
     @Published var sessionQuery = ""
@@ -125,6 +126,7 @@ final class AppModel: ObservableObject {
         usagePanelTab =
             preferences.string(forKey: "usagePanelTab")
             .flatMap(UsagePanelTab.init(rawValue:)) ?? .codex
+        creditsLastDay = CodexCreditBudget.lastDay(in: preferences)
         favoritesOnly =
             preferences.object(forKey: "favoritesOnly") == nil
             ? true : preferences.bool(forKey: "favoritesOnly")
@@ -212,6 +214,11 @@ final class AppModel: ObservableObject {
     func setUsagePanelTab(_ value: UsagePanelTab) {
         preferences.set(value.rawValue, forKey: "usagePanelTab")
         usagePanelTab = value
+    }
+
+    func setCreditsLastDay(_ day: Date?) {
+        CodexCreditBudget.setLastDay(day, in: preferences)
+        creditsLastDay = day
     }
 
     var visibleSessions: [SessionRecord] {

@@ -104,41 +104,73 @@ public struct UsageProjection: Codable, Sendable, Equatable {
 public enum UsageSnapshotImporter {
     public static func decode(_ data: Data, importedAt: Date = Date()) throws -> UsageSummary {
         guard data.count <= 2 * 1024 * 1024 else { throw HuantaiError.invalidUsageSnapshot }
-        let response = try JSONDecoder().decode(Response.self, from: data)
-        let payload = response.result ?? response
-        let metered = payload.rateLimitsByLimitId?["codex"] ?? payload.rateLimits
-        let windows = [metered?.primary, metered?.secondary].compactMap { $0 }
-        let weekly = windows.first {
-            $0.windowDurationMins == 10080 && ($0.resetsAt ?? 0) > 0 && $0.usedPercent.isFinite
-                && $0.usedPercent >= 0
-        }.flatMap { value -> UsageWindow? in
-            guard let duration = value.windowDurationMins, let reset = value.resetsAt else { return nil }
-            return UsageWindow(
-                usedPercent: value.usedPercent, windowDurationMins: duration,
-                resetsAt: Date(timeIntervalSince1970: reset))
+        let decoder = JSONDecoder()
+        let payload =
+            try decoder.decode(Envelope.self, from: data).result
+            ?? decoder.decode(CodexUsagePayload.self, from: data)
+        let summary = payload.summary(
+            observedAt: importedAt, status: "离线快照（导入时间，非实时）", source: "offline-import")
+        guard summary.weekly != nil || summary.credits != nil || summary.resetCount != nil else {
+            throw HuantaiError.invalidUsageSnapshot
         }
-        let count = payload.rateLimitResetCredits?.availableCount
-        guard weekly != nil || count != nil else { throw HuantaiError.invalidUsageSnapshot }
-        return UsageSummary(
-            weekly: weekly, resetCount: count, resetCredits: payload.rateLimitResetCredits?.credits,
-            observedAt: importedAt,
-            status: "离线快照（导入时间，非实时）", source: "offline-import")
+        return summary
     }
 
-    private final class Response: Decodable {
-        var result: Response?
-        var rateLimits: Limits?
-        var rateLimitsByLimitId: [String: Limits]?
-        var rateLimitResetCredits: ResetCreditsPayload?
+    private struct Envelope: Decodable {
+        var result: CodexUsagePayload?
     }
+}
+
+/// Keep the live and offline field selection identical. Reset cards have their own expiration dates.
+struct CodexUsagePayload: Decodable {
+    private var rateLimits: Limits?
+    private var rateLimitsByLimitId: [String: Limits]?
+    private var rateLimitResetCredits: ResetCreditsPayload?
+
+    func summary(observedAt: Date, status: String, source: String) -> UsageSummary {
+        let codex = rateLimitsByLimitId?["codex"]
+        let limits = codex ?? rateLimits
+        // Accept a top-level balance only when it belongs to Codex or has no limit identifier.
+        let fallback = rateLimits?.limitId == nil || rateLimits?.limitId == "codex" ? rateLimits : nil
+        let credits = codex?.credits ?? fallback?.credits
+        return UsageSummary(
+            weekly: limits?.primary?.weekly ?? limits?.secondary?.weekly,
+            credits: credits, resetCount: rateLimitResetCredits?.availableCount,
+            resetCredits: rateLimitResetCredits?.credits, observedAt: observedAt,
+            status: status, source: source)
+    }
+
     private struct Limits: Decodable {
+        var limitId: String?
         var primary: Window?
         var secondary: Window?
+        var credits: CodexCredits?
+
+        enum CodingKeys: CodingKey { case limitId, primary, secondary, credits }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            limitId = try? fields.decode(String.self, forKey: .limitId)
+            primary = try fields.decodeIfPresent(Window.self, forKey: .primary)
+            secondary = try fields.decodeIfPresent(Window.self, forKey: .secondary)
+            // A missing or malformed optional balance must not hide the weekly window.
+            credits = try? fields.decode(CodexCredits.self, forKey: .credits)
+        }
     }
+
     private struct Window: Decodable {
         var usedPercent: Double
         var windowDurationMins: Int?
         var resetsAt: Double?
+
+        var weekly: UsageWindow? {
+            guard windowDurationMins == 10080, (0...100).contains(usedPercent),
+                let reset = resetsAt, reset > 0, reset <= Date.distantFuture.timeIntervalSince1970
+            else { return nil }
+            return UsageWindow(
+                usedPercent: usedPercent, windowDurationMins: 10080,
+                resetsAt: Date(timeIntervalSince1970: reset))
+        }
     }
 }
 

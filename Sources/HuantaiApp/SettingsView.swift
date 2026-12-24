@@ -363,12 +363,33 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("账户额度", systemImage: "chart.bar").font(.system(size: 12, weight: .medium))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Codex：\(model.snapshot.usage.status)").font(.system(size: 11)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Codex：\(model.snapshot.usage.status)").font(.system(size: 11)).foregroundStyle(
+                            .secondary
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
                         Text("AGY：\(model.snapshot.usage.agy?.status ?? "未连接 AGY 额度")")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    Divider()
+                    Toggle(
+                        "显示 Credits 今日安全线",
+                        isOn: Binding(
+                            get: { model.creditsLastDay != nil },
+                            set: { model.setCreditsLastDay($0 ? Date() : nil) }
+                        ))
+                    if let day = model.creditsLastDay {
+                        DatePicker(
+                            "最后可用日",
+                            selection: Binding(
+                                get: { model.creditsLastDay ?? day },
+                                set: { model.setCreditsLastDay($0) }),
+                            displayedComponents: .date)
+                        Text("按每天首次读取的余额均分，包含今天和最后可用日。安全线当天固定，次日重新计算。")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
                     Text("每 5 分钟自动更新").font(.system(size: 11)).foregroundStyle(.tertiary)
                     Button {
                         model.refreshUsage()

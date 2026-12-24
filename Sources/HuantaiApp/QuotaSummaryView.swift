@@ -16,6 +16,7 @@ enum UsagePanelTab: String, CaseIterable, Identifiable {
 
 struct QuotaSummaryView: View {
     let usage: UsageSummary
+    let creditsLastDay: Date?
     let selectedTab: UsagePanelTab
     let onSelectTab: (UsagePanelTab) -> Void
 
@@ -24,6 +25,9 @@ struct QuotaSummaryView: View {
             header
             if selectedTab == .codex {
                 codexContent
+                if let credits = usage.credits {
+                    creditsRow(credits)
+                }
             } else {
                 agyContent
             }
@@ -109,6 +113,37 @@ struct QuotaSummaryView: View {
         .help(
             usage.status
                 + "；进度条表示周剩余额度，超出截至今日的累计参考时变红；虚线为本参考日结束时的周剩余参考线。参考节奏不是官方日额度。")
+    }
+
+    private func creditsRow(_ credits: CodexCredits) -> some View {
+        let budget = usage.creditBudget(through: creditsLastDay)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Credits").foregroundStyle(.secondary)
+                Text(credits.displayValue).fontWeight(.semibold)
+                Spacer(minLength: 4)
+                if let budget {
+                    Text(budget.reserveText).fontWeight(.semibold)
+                }
+            }
+            .font(.system(size: 12, weight: .medium))
+            if let budget, let lastDay = creditsLastDay {
+                HStack {
+                    Text(budget.availableText)
+                        .foregroundStyle(budget.remaining < 0 ? Color.red : Color.green)
+                    Spacer(minLength: 4)
+                    let date = lastDay.formatted(.dateTime.locale(Locale(identifier: "zh_CN")).month().day())
+                    Text("计划至 " + date).foregroundStyle(.secondary)
+                }
+                .font(.system(size: 10))
+            }
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+        .padding(.top, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("codex-credits")
+        .help(usage.status + "。按每天首次读取的余额为后续天数预留 Credits。可在设置的「账户额度」中修改最后可用日。")
     }
 
     private var agyContent: some View {

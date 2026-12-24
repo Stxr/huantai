@@ -253,12 +253,14 @@ final class WebViewModelTests: XCTestCase {
                 [
                     "source": "codex-app-server", "status": "Codex app-server 实时读取",
                     "observedAt": "2026-10-05T12:00:00.123Z", "resetCount": 2,
+                    "credits": ["balance": 12345.75],
                 ]
             ])
         let rows = Dictionary(
             uniqueKeysWithValues: try XCTUnwrap(result.toArray() as? [[String]]).map { ($0[0], $0[1]) })
         XCTAssertEqual(rows["账户接口"], "Codex app-server（现有授权，只读）")
         XCTAssertTrue(try XCTUnwrap(rows["额度读取时间"]).contains("定时读取"))
+        XCTAssertEqual(rows["Credits 余额"], "12,346")
         XCTAssertEqual(rows["可用重置次数"], "2 次（账户接口）")
         XCTAssertEqual(rows["重置卡有效期"], "明细未提供")
         XCTAssertEqual(rows["AGY 额度接口"], "未连接")
