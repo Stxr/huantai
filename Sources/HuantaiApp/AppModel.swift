@@ -1,10 +1,19 @@
 import AppKit
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import HuantaiWeb
 import SwiftUI
 
 enum PopoverPage { case sessions, settings }
+
+struct LocalSourcePluginInfo: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var symbol: String
+    var enabled: Bool
+    var supportsDirectoryPicker: Bool
+}
 
 final class AppModel: ObservableObject {
     static let scanInterval: TimeInterval = 5
@@ -14,7 +23,8 @@ final class AppModel: ObservableObject {
     let feishuBot: FeishuBotManager
     let isTestEnvironment = ProcessInfo.processInfo.environment["HUANTAI_TEST_MODE"] == "1"
     @Published var snapshot = IndexSnapshot(
-        sessions: [], usage: UsageSummary(), sources: [], updatedAt: Date()) {
+        sessions: [], usage: UsageSummary(), sources: [], updatedAt: Date())
+    {
         didSet {
             if isSearchingSessions && Set(oldValue.sessions.map(\.id)) != Set(snapshot.sessions.map(\.id)) {
                 searchController.update(query: sessionQuery)
@@ -26,15 +36,19 @@ final class AppModel: ObservableObject {
     @Published var webReady = false
     @Published private(set) var appearance: String
     @Published private(set) var menuBarIconMode: MenuBarIconMode
-    @Published private(set) var menuBarQuotaSource: QuotaTrackingSource
-    @Published private(set) var usagePanelTab: UsagePanelTab
-    @Published private(set) var creditsLastDay: Date?
+    @Published private(set) var menuBarQuotaSelection: QuotaTrackSelection
+    @Published private(set) var usagePanelProviderID: String
+    @Published private(set) var pluginDump: PluginDumpReport
+    @Published private(set) var pluginBusy = false
+    @Published private(set) var balanceLastDay: Date?
+    @Published private(set) var remoteTargets: [RemoteTarget] = []
     @Published private(set) var favoritesOnly: Bool
     @Published private(set) var sessionRecency: SessionRecency
     @Published var sessionQuery = "" {
         didSet {
             if sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                != oldValue.trimmingCharacters(in: .whitespacesAndNewlines) {
+                != oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            {
                 searchController.update(query: sessionQuery)
             }
         }
@@ -52,13 +66,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var page = PopoverPage.sessions
     @Published private(set) var showsCompleted = false
     @Published private(set) var toast: SessionToast?
-    @Published private(set) var sourceConfiguration: StoreConfiguration
     @Published private(set) var savingSourceConfiguration = false
     var onSettingsRequested: (() -> Void)?
     var onPopoverToggleRequested: (() -> Void)?
     var onShortcutConfiguration: (([ShortcutAction: ShortcutBinding]) throws -> Void)?
     var onRecordingChanged: ((Bool) -> Void)?
-    private let openSource: (URL, @escaping (Error?) -> Void) -> Void
+    private let openSource: (URL, @escaping @Sendable (Error?) -> Void) -> Void
     private enum OpenRequest {
         case direct(String)
         case shortcut(SessionNavigationAction)
@@ -98,6 +111,7 @@ final class AppModel: ObservableObject {
     private var server: LocalWebServer?
     private var timer: Timer?
     private var usageTimer: Timer?
+    private var almaWatcher: AlmaActivityWatcher?
     private var orcaWatcher: OrcaActivityWatcher?
     private var pendingOrcaRefresh = false
     private var pendingFullRefresh = false
@@ -107,44 +121,67 @@ final class AppModel: ObservableObject {
 
     init(
         startServices: Bool = true, preferences: UserDefaults = .standard,
-        openSource: @escaping (URL, @escaping (Error?) -> Void) -> Void = SourceOpening.open,
-        store: SessionStore = SessionStore(),
+        openSource: ((URL, @escaping @Sendable (Error?) -> Void) -> Void)? = nil,
+        store: SessionStore? = nil,
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         loginItem: LoginItemManager = LoginItemManager()
     ) {
+        BuiltinPlugins.installAsDefault()
+        let resolvedStore = store ?? SessionStore()
         self.loginItem = loginItem
         self.preferences = preferences
-        self.openSource = openSource
-        self.store = store
+        self.openSource =
+            openSource ?? { url, completion in
+                resolvedStore.openSessionURL(url, completion: completion)
+            }
+        self.store = resolvedStore
+        self.pluginDump =
+            (try? resolvedStore.pluginDump())
+            ?? PluginDumpReport(
+                file: resolvedStore.pluginConfigStore.fileURL.path, exists: false,
+                api: PluginConfigFile.currentAPI, preset: .all, runtime: nil, plugins: [])
+        self.remoteTargets = CodexRemoteSessionPlugin.targets(in: resolvedStore)
         if startServices {
             snapshot =
-                store.cachedSnapshot()
-                ?? IndexSnapshot(sessions: [], usage: store.cachedUsage(), sources: [], updatedAt: Date())
+                resolvedStore.cachedSnapshot()
+                ?? IndexSnapshot(
+                    sessions: [], usage: resolvedStore.cachedUsage(), sources: [], updatedAt: Date())
         }
+        let feishuPluginActive = resolvedStore.isExtensionEnabled(id: BuiltinPluginID.feishuBot)
         feishuBot = FeishuBotManager(
-            store: store,
-            startServices: startServices && ProcessInfo.processInfo.environment["HUANTAI_TEST_MODE"] != "1")
-        let initialSourceConfiguration = (try? store.configuration()) ?? StoreConfiguration()
-        sourceConfiguration = initialSourceConfiguration
+            store: resolvedStore,
+            startServices: startServices && feishuPluginActive
+                && ProcessInfo.processInfo.environment["HUANTAI_TEST_MODE"] != "1")
+        let taskHooksPluginActive = resolvedStore.isExtensionEnabled(id: BuiltinPluginID.taskHooks)
+        let initialCodexHome: URL? =
+            resolvedStore.isPluginEnabled(id: BuiltinPluginID.codex)
+            ? URL(
+                fileURLWithPath: Self.resolvePluginDirectory(id: BuiltinPluginID.codex, in: resolvedStore),
+                isDirectory: true)
+            : nil
+        let initialDSHHome: URL? =
+            resolvedStore.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness)
+            ? URL(
+                fileURLWithPath: Self.resolvePluginDirectory(
+                    id: BuiltinPluginID.deepSeekHarness, in: resolvedStore), isDirectory: true)
+            : nil
         taskHook = TaskHookManager(
-            dataDirectory: store.dataDirectory,
-            sources: TaskHookSources(
-                configuration: initialSourceConfiguration,
-                codexHome: store.codexDirectory, deepSeekHarnessHome: store.deepSeekHarnessDirectory),
-            startServices: startServices)
+            dataDirectory: resolvedStore.dataDirectory,
+            sources: TaskHookSources(codexHome: initialCodexHome, deepSeekHarnessHome: initialDSHHome),
+            startServices: startServices && taskHooksPluginActive)
         self.uptime = uptime
         let saved = preferences.string(forKey: "appearance") ?? "system"
         appearance = ["system", "light", "dark"].contains(saved) ? saved : "system"
         menuBarIconMode =
             preferences.string(forKey: "menuBarIconMode")
             .flatMap(MenuBarIconMode.init(rawValue:)) ?? .daily
-        menuBarQuotaSource =
+        menuBarQuotaSelection =
             preferences.string(forKey: "menuBarQuotaSource")
-            .flatMap(QuotaTrackingSource.init(rawValue:)) ?? .codex
-        usagePanelTab =
-            preferences.string(forKey: "usagePanelTab")
-            .flatMap(UsagePanelTab.init(rawValue:)) ?? .codex
-        creditsLastDay = CodexCreditBudget.lastDay(in: preferences)
+            .flatMap(QuotaTrackSelection.init(rawValue:))
+            ?? QuotaTrackSelection(pluginID: BuiltinPluginID.codexQuota, trackID: "default")
+        usagePanelProviderID =
+            preferences.string(forKey: "usagePanelTab") ?? BuiltinPluginID.codexQuota
+        balanceLastDay = QuotaBalanceBudget.lastDay(in: preferences)
         favoritesOnly =
             preferences.object(forKey: "favoritesOnly") == nil
             ? true : preferences.bool(forKey: "favoritesOnly")
@@ -188,19 +225,16 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { self?.refreshOrca() }
         }
         orcaWatcher = watcher
-        updateOrcaWatcher(configuration: initialSourceConfiguration)
+        if resolvedStore.isPluginEnabled(id: BuiltinPluginID.alma) && !isTestEnvironment {
+            do { try AlmaHooks(home: resolvedStore.dataDirectory).sync(enabled: true) } catch {
+                notice = "Alma Hooks 注册失败：\(error.localizedDescription)"
+            }
+        }
+        updateSourceWatchers()
         refresh()
         if !isTestEnvironment { refreshUsage() }
-        queue.async { [weak self] in
-            guard let self else { return }
-            let server = LocalWebServer(store: self.store)
-            do {
-                try server.start()
-                self.server = server
-                DispatchQueue.main.async { self.webReady = true }
-            } catch {
-                DispatchQueue.main.async { self.notice = error.localizedDescription }
-            }
+        if resolvedStore.isExtensionEnabled(id: BuiltinPluginID.localWeb) {
+            startLocalWebServer()
         }
         let scanTimer = Timer(timeInterval: Self.scanInterval, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -224,19 +258,318 @@ final class AppModel: ObservableObject {
         menuBarIconMode = value
     }
 
-    func setMenuBarQuotaSource(_ value: QuotaTrackingSource) {
+    func setMenuBarQuotaSelection(_ value: QuotaTrackSelection) {
         preferences.set(value.rawValue, forKey: "menuBarQuotaSource")
-        menuBarQuotaSource = value
+        menuBarQuotaSelection = value
     }
 
-    func setUsagePanelTab(_ value: UsagePanelTab) {
-        preferences.set(value.rawValue, forKey: "usagePanelTab")
-        usagePanelTab = value
+    func setUsagePanelProviderID(_ id: String) {
+        preferences.set(id, forKey: "usagePanelTab")
+        usagePanelProviderID = id
     }
 
-    func setCreditsLastDay(_ day: Date?) {
-        CodexCreditBudget.setLastDay(day, in: preferences)
-        creditsLastDay = day
+    /// Active quota provider tabs rendered in the popover switcher (built-in + external Token Plans).
+    var activeQuotaProviderTabs: [(id: String, name: String)] {
+        var result: [(id: String, name: String)] = []
+        for item in pluginDump.plugins where item.enabled && item.capabilities.contains(.quota) {
+            result.append((item.id, item.name))
+        }
+        for provider in snapshot.usage.providers
+        where !result.contains(where: { $0.id == provider.pluginID }) {
+            result.append((provider.pluginID, provider.name))
+        }
+        return result
+    }
+
+    /// All trackable menu-bar quota options across built-in and external Token Plan plugins.
+    var availableMenuBarQuotaOptions:
+        [(selection: QuotaTrackSelection, title: String, subtitle: String, symbol: String)]
+    {
+        var options: [(selection: QuotaTrackSelection, title: String, subtitle: String, symbol: String)] = []
+        let activeQuotaItems = pluginDump.plugins.filter { $0.enabled && $0.capabilities.contains(.quota) }
+        for item in activeQuotaItems {
+            let symbol =
+                item.origin == .external
+                ? "puzzlepiece.extension"
+                : (item.id == BuiltinPluginID.codexQuota ? "terminal" : "sparkles")
+            if let provider = snapshot.usage.provider(id: item.id), !provider.tracks.isEmpty {
+                for track in provider.tracks {
+                    let sel = QuotaTrackSelection(pluginID: item.id, trackID: track.id)
+                    let title =
+                        provider.tracks.count <= 1 && (track.id == "default" || track.name == provider.name)
+                        ? provider.name : "\(provider.name) · \(track.name)"
+                    options.append((sel, title, track.subtitle ?? "跟踪「\(item.name)」额度", symbol))
+                }
+            } else if item.id == BuiltinPluginID.agyQuota {
+                options.append(
+                    (
+                        QuotaTrackSelection(pluginID: BuiltinPluginID.agyQuota, trackID: "gemini"),
+                        "AGY · Gemini", "跟踪 AGY Gemini 模型组周额度", "sparkles"
+                    ))
+                options.append(
+                    (
+                        QuotaTrackSelection(pluginID: BuiltinPluginID.agyQuota, trackID: "claude-gpt"),
+                        "AGY · Claude & GPT", "跟踪 AGY Claude & GPT 模型组周额度", "sparkles"
+                    ))
+            } else {
+                let sel = QuotaTrackSelection(pluginID: item.id, trackID: "default")
+                options.append((sel, item.name, "跟踪「\(item.name)」额度", symbol))
+            }
+        }
+        return options
+    }
+
+    func isExtensionPluginEnabled(_ id: String) -> Bool {
+        pluginDump.plugins.first(where: { $0.id == id })?.enabled
+            ?? store.isExtensionEnabled(id: id)
+    }
+
+    private func startLocalWebServer() {
+        queue.async { [weak self] in
+            guard let self, self.server == nil else { return }
+            let server = LocalWebServer(store: self.store)
+            do {
+                try server.start()
+                self.server = server
+                DispatchQueue.main.async { self.webReady = true }
+            } catch {
+                DispatchQueue.main.async { self.notice = error.localizedDescription }
+            }
+        }
+    }
+
+    private func stopLocalWebServer() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.server?.stop()
+            self.server = nil
+            DispatchQueue.main.async { self.webReady = false }
+        }
+    }
+
+    // MARK: - Plugin Management Actions
+
+    func reloadPluginDump() {
+        if let report = try? store.pluginDump() {
+            pluginDump = report
+        }
+    }
+
+    func setPluginEnabled(id: String, enabled: Bool) {
+        guard !pluginBusy else { return }
+        pluginBusy = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let manageAlma = id == BuiltinPluginID.alma && self.servicesEnabled && !self.isTestEnvironment
+                if manageAlma { try AlmaHooks(home: self.store.dataDirectory).sync(enabled: enabled) }
+                _ = try self.store.setPluginEnabled(id: id, enabled: enabled)
+                let report = try self.store.pluginDump()
+                let snapshot =
+                    try id == BuiltinPluginID.alma
+                    ? self.store.refreshPlugin(id: BuiltinPluginID.alma, fallbackToFull: false)
+                    : self.store.refresh()
+                DispatchQueue.main.async {
+                    self.pluginDump = report
+                    self.snapshot = snapshot
+                    self.taskHook.updateSources(self.taskHookSources)
+                    self.updateSourceWatchers()
+                    if id == BuiltinPluginID.localWeb, self.servicesEnabled {
+                        if enabled { self.startLocalWebServer() } else { self.stopLocalWebServer() }
+                    }
+                    self.notice = nil
+                    self.pluginBusy = false
+                    if report.plugins.first(where: { $0.id == id })?.capabilities.contains(.quota) == true {
+                        self.refreshUsage()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.notice = "插件开关保存失败：\(error.localizedDescription)"
+                    self.pluginBusy = false
+                }
+            }
+        }
+    }
+
+    func setPluginPreset(_ preset: PluginPreset) {
+        guard !pluginBusy else { return }
+        pluginBusy = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try self.store.setPluginPreset(preset)
+                let report = try self.store.pluginDump()
+                let snapshot = try self.store.refresh()
+                let webEnabled = self.store.isExtensionEnabled(id: BuiltinPluginID.localWeb)
+                DispatchQueue.main.async {
+                    self.pluginDump = report
+                    self.snapshot = snapshot
+                    self.taskHook.updateSources(self.taskHookSources)
+                    self.updateSourceWatchers()
+                    if self.servicesEnabled {
+                        if webEnabled { self.startLocalWebServer() } else { self.stopLocalWebServer() }
+                    }
+                    self.notice = "已切换内置插件预设为 \(preset.title)"
+                    self.pluginBusy = false
+                    self.refreshUsage()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.notice = "切换预设失败：\(error.localizedDescription)"
+                    self.pluginBusy = false
+                }
+            }
+        }
+    }
+
+    func installExternalPlugin(specifier: String) {
+        let trimmed = specifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !pluginBusy else { return }
+        pluginBusy = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let record = try self.store.installExternalPlugin(specifier: trimmed)
+                let report = try self.store.pluginDump()
+                let snapshot = try self.store.refresh()
+                DispatchQueue.main.async {
+                    self.pluginDump = report
+                    self.snapshot = snapshot
+                    self.notice = "已安装插件 \(record.name)（\(record.id)）"
+                    self.pluginBusy = false
+                    if record.capabilities.contains(.quota) {
+                        self.setUsagePanelProviderID(record.id)
+                        self.refreshUsage()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.notice = "插件安装失败：\(error.localizedDescription)"
+                    self.pluginBusy = false
+                }
+            }
+        }
+    }
+
+    func chooseAndInstallExternalPlugin() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 JS/TS 插件文件或插件目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if panel.runModal() == .OK, let url = panel.url {
+            installExternalPlugin(specifier: url.path)
+        }
+    }
+
+    func removeExternalPlugin(id: String) {
+        guard !pluginBusy else { return }
+        pluginBusy = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                try self.store.removeExternalPlugin(id: id)
+                let report = try self.store.pluginDump()
+                let snapshot = try self.store.refresh()
+                DispatchQueue.main.async {
+                    self.pluginDump = report
+                    self.snapshot = snapshot
+                    if self.usagePanelProviderID == id {
+                        self.setUsagePanelProviderID(BuiltinPluginID.codexQuota)
+                    }
+                    if self.menuBarQuotaSelection.pluginID == id {
+                        self.setMenuBarQuotaSelection(
+                            QuotaTrackSelection(pluginID: BuiltinPluginID.codexQuota, trackID: "default"))
+                    }
+                    self.notice = "已移除插件 \(id)"
+                    self.pluginBusy = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.notice = "移除插件失败：\(error.localizedDescription)"
+                    self.pluginBusy = false
+                }
+            }
+        }
+    }
+
+    func setPluginOptions(id: String, jsonText: String) {
+        guard !pluginBusy else { return }
+        let trimmed = jsonText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed: [String: JSONValue]?
+        if trimmed.isEmpty || trimmed == "{}" {
+            parsed = nil
+        } else {
+            guard let data = trimmed.data(using: .utf8),
+                let object = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+            else {
+                notice = "插件配置必须为合法 JSON 对象，例如 {\"endpoint\":\"https://...\"}"
+                return
+            }
+            parsed = object
+        }
+        pluginBusy = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try self.store.setPluginOptions(id: id, options: parsed)
+                let report = try self.store.pluginDump()
+                DispatchQueue.main.async {
+                    self.pluginDump = report
+                    self.notice = "已保存插件 \(id) 配置"
+                    self.pluginBusy = false
+                    self.refreshUsage()
+                    self.refresh()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.notice = "保存插件配置失败：\(error.localizedDescription)"
+                    self.pluginBusy = false
+                }
+            }
+        }
+    }
+
+    func testPlugin(id: String) {
+        guard !pluginBusy else { return }
+        pluginBusy = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try self.store.testPlugin(id: id)
+                var parts: [String] = [
+                    "\(result.name) 测试通过（\(String(format: "%.0f", result.durationMilliseconds)) ms）"
+                ]
+                if let quota = result.quota {
+                    parts.append("\(quota.tracks.count) 个额度轨道 · \(quota.status)")
+                }
+                if let count = result.sessionCount {
+                    parts.append("\(count) 个会话")
+                }
+                DispatchQueue.main.async {
+                    self.notice = parts.joined(separator: " · ")
+                    self.pluginBusy = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.notice = "插件测试失败：\(error.localizedDescription)"
+                    self.pluginBusy = false
+                }
+            }
+        }
+    }
+
+    func openPluginsFolder() {
+        let dir = store.pluginConfigStore.pluginsDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    func setBalanceLastDay(_ day: Date?) {
+        QuotaBalanceBudget.setLastDay(day, in: preferences)
+        balanceLastDay = day
     }
 
     var isSearchingSessions: Bool {
@@ -254,13 +587,14 @@ final class AppModel: ObservableObject {
         let term = sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return snapshot.filteredSessions(
             favoritesOnly: !isSearchingSessions && favoritesOnly,
-            includeCompleted: includeCompleted)
-            .filter { session in
-                if term.isEmpty { return sessionRecency.includes(session) }
-                return session.title.localizedCaseInsensitiveContains(term)
-                    || session.cwd.localizedCaseInsensitiveContains(term)
-                    || (searchState.query == term && searchState.result.matchingIDs.contains(session.id))
-            }
+            includeCompleted: includeCompleted
+        )
+        .filter { session in
+            if term.isEmpty { return sessionRecency.includes(session) }
+            return session.title.localizedCaseInsensitiveContains(term)
+                || session.cwd.localizedCaseInsensitiveContains(term)
+                || (searchState.query == term && searchState.result.matchingIDs.contains(session.id))
+        }
     }
 
     func setSessionRecency(_ value: SessionRecency) {
@@ -282,34 +616,95 @@ final class AppModel: ObservableObject {
     }
 
     var taskHookSources: TaskHookSources {
-        TaskHookSources(
-            configuration: sourceConfiguration, codexHome: store.codexDirectory,
-            deepSeekHarnessHome: store.deepSeekHarnessDirectory)
+        let codexHome: URL? =
+            store.isPluginEnabled(id: BuiltinPluginID.codex)
+            ? URL(fileURLWithPath: pluginDirectoryPath(id: BuiltinPluginID.codex), isDirectory: true)
+            : nil
+        let dshHome: URL? =
+            store.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness)
+            ? URL(
+                fileURLWithPath: pluginDirectoryPath(id: BuiltinPluginID.deepSeekHarness), isDirectory: true)
+            : nil
+        return TaskHookSources(codexHome: codexHome, deepSeekHarnessHome: dshHome)
     }
 
-    func sourceEnabled(_ source: SessionSource) -> Bool {
-        switch source {
-        case .codex: return sourceConfiguration.codexEnabled
-        case .deepSeekHarness: return sourceConfiguration.deepSeekHarnessEnabled
-        case .orca: return sourceConfiguration.orcaEnabled
+    var configurableLocalSourcePlugins: [LocalSourcePluginInfo] {
+        let orderedIDs = [
+            BuiltinPluginID.codex,
+            BuiltinPluginID.deepSeekHarness,
+            BuiltinPluginID.orca,
+            BuiltinPluginID.alma,
+        ]
+        return orderedIDs.compactMap { id -> LocalSourcePluginInfo? in
+            guard let item = pluginDump.plugins.first(where: { $0.id == id }) else { return nil }
+            let symbol = store.pluginRegistry.builtin(id: id)?.manifest.symbol ?? "terminal"
+            return LocalSourcePluginInfo(
+                id: id,
+                name: item.name,
+                symbol: symbol,
+                enabled: item.enabled,
+                supportsDirectoryPicker: id != BuiltinPluginID.alma)
         }
     }
 
-    func sessionDirectory(_ source: SessionSource) -> String {
-        switch source {
-        case .codex: return sourceConfiguration.codexHome ?? store.codexDirectory.path
-        case .deepSeekHarness:
-            return sourceConfiguration.deepSeekHarnessHome ?? store.deepSeekHarnessDirectory.path
-        case .orca: return sourceConfiguration.orcaHome ?? store.orcaDirectory.path
+    static func resolvePluginDirectory(id: String, in store: SessionStore) -> String {
+        if let custom = (try? store.pluginOptions(id: id))?["home"]?.stringValue, !custom.isEmpty {
+            return (custom as NSString).expandingTildeInPath
+        }
+        switch id {
+        case BuiltinPluginID.codex:
+            return
+                ((store.pluginRegistry.builtin(id: id) as? CodexSessionPlugin)?.defaultDirectory
+                ?? CodexSessionPlugin.defaultRoot()).path
+        case BuiltinPluginID.botmux:
+            return
+                ((store.pluginRegistry.builtin(id: id) as? BotmuxSessionPlugin)?.defaultDirectory
+                ?? BotmuxSessionPlugin.defaultRoot()).path
+        case BuiltinPluginID.deepSeekHarness:
+            return
+                ((store.pluginRegistry.builtin(id: id) as? DeepSeekHarnessPlugin)?.defaultDirectory
+                ?? DeepSeekHarnessPlugin.defaultRoot()).path
+        case BuiltinPluginID.orca:
+            return
+                ((store.pluginRegistry.builtin(id: id) as? OrcaSessionPlugin)?.defaultDirectory
+                ?? OrcaSessionPlugin.defaultRoot()).path
+        case BuiltinPluginID.alma: return store.almaBridgeDirectory.path
+        default: return store.dataDirectory.path
         }
     }
 
-    func setSessionSource(_ source: SessionSource, enabled: Bool) {
-        updateSessionSources { try self.store.setSessionSource(source, enabled: enabled) }
+    func pluginDirectoryPath(id: String) -> String {
+        Self.resolvePluginDirectory(id: id, in: store)
     }
 
-    func setSessionDirectory(_ source: SessionSource, path: String?) {
-        updateSessionSources { try self.store.setSessionDirectory(source, path: path) }
+    func setPluginDirectory(id: String, path: String?) {
+        let expanded = path.map {
+            ($0.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        }
+        if let expanded,
+            !expanded.hasPrefix("/")
+                || expanded.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        {
+            notice = "请选择绝对目录路径。"
+            return
+        }
+        updateSessionSources {
+            _ = try self.store.updatePluginOption(
+                id: id, key: "home", value: expanded.map(JSONValue.string))
+        }
+    }
+
+    func choosePluginDirectory(id: String, title: String) {
+        let panel = NSOpenPanel()
+        panel.title = "选择 \(title) 数据目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: pluginDirectoryPath(id: id), isDirectory: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            setPluginDirectory(id: id, path: url.path)
+        }
     }
 
     func saveRemoteTarget(
@@ -322,22 +717,11 @@ final class AppModel: ObservableObject {
             sessionRoot: root.trimmingCharacters(in: .whitespacesAndNewlines),
             botmuxRoot: botmuxRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
             botmuxEnabled: botmuxEnabled)
-        updateSessionSources { try self.store.setRemoteTarget(target) }
+        updateSessionSources { try CodexRemoteSessionPlugin.saveTarget(target, in: self.store) }
     }
 
     func removeRemoteTarget(id: String) {
-        updateSessionSources { try self.store.removeRemoteTarget(id: id) }
-    }
-
-    func chooseSessionDirectory(_ source: SessionSource) {
-        let panel = NSOpenPanel()
-        panel.title = "选择 \(source.title) 数据目录"
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        panel.directoryURL = URL(fileURLWithPath: sessionDirectory(source), isDirectory: true)
-        if panel.runModal() == .OK, let url = panel.url { setSessionDirectory(source, path: url.path) }
+        updateSessionSources { try CodexRemoteSessionPlugin.removeTarget(id: id, in: self.store) }
     }
 
     private func updateSessionSources(_ operation: @escaping () throws -> Void) {
@@ -347,23 +731,23 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             do {
                 try operation()
-                let configuration = try self.store.configuration()
-                DispatchQueue.main.async {
-                    self.sourceConfiguration = configuration
-                    self.taskHook.updateSources(self.taskHookSources)
-                    self.updateOrcaWatcher(configuration: configuration)
-                }
+                let report = try self.store.pluginDump()
+                let targets = CodexRemoteSessionPlugin.targets(in: self.store)
                 let snapshot = try self.store.refresh()
                 DispatchQueue.main.async {
+                    self.pluginDump = report
+                    self.remoteTargets = targets
+                    self.taskHook.updateSources(self.taskHookSources)
+                    self.updateSourceWatchers()
                     self.snapshot = snapshot
                     self.notice = nil
                     self.savingSourceConfiguration = false
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.sourceConfiguration = (try? self.store.configuration()) ?? self.sourceConfiguration
+                    self.remoteTargets = CodexRemoteSessionPlugin.targets(in: self.store)
                     self.taskHook.updateSources(self.taskHookSources)
-                    self.updateOrcaWatcher(configuration: self.sourceConfiguration)
+                    self.updateSourceWatchers()
                     self.notice = "来源设置保存或刷新失败：\(error.localizedDescription)"
                     self.savingSourceConfiguration = false
                 }
@@ -427,15 +811,28 @@ final class AppModel: ObservableObject {
     deinit {
         timer?.invalidate()
         usageTimer?.invalidate()
+        almaWatcher = nil
         orcaWatcher?.stop()
     }
 
-    private func updateOrcaWatcher(configuration: StoreConfiguration) {
+    private func updateSourceWatchers() {
         guard servicesEnabled else { return }
-        if configuration.orcaEnabled {
-            let root =
-                configuration.orcaHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
-                ?? store.orcaDirectory
+        if !store.isPluginEnabled(id: BuiltinPluginID.alma) {
+            almaWatcher = nil
+        } else if almaWatcher == nil {
+            almaWatcher = AlmaActivityWatcher(directory: store.almaBridgeDirectory, queue: queue) {
+                [weak self] in
+                guard let self else { return }
+                do {
+                    let result = try self.store.refreshPlugin(id: BuiltinPluginID.alma, fallbackToFull: false)
+                    DispatchQueue.main.async { self.snapshot = result }
+                } catch {
+                    DispatchQueue.main.async { self.notice = error.localizedDescription }
+                }
+            }
+        }
+        if store.isPluginEnabled(id: BuiltinPluginID.orca) {
+            let root = URL(fileURLWithPath: pluginDirectoryPath(id: BuiltinPluginID.orca), isDirectory: true)
             orcaWatcher?.update(root: root)
         } else {
             orcaWatcher?.update(root: nil)
@@ -501,7 +898,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshOrca() {
-        guard servicesEnabled, sourceConfiguration.orcaEnabled else { return }
+        guard servicesEnabled, store.isPluginEnabled(id: BuiltinPluginID.orca) else { return }
         guard !refreshing else {
             pendingOrcaRefresh = true
             return
@@ -510,7 +907,7 @@ final class AppModel: ObservableObject {
         queue.async { [weak self] in
             guard let self else { return }
             do {
-                let result = try self.store.refreshOrcaOnly()
+                let result = try self.store.refreshPlugin(id: BuiltinPluginID.orca, fallbackToFull: true)
                 DispatchQueue.main.async {
                     self.snapshot = result
                     self.refreshing = false
@@ -781,7 +1178,7 @@ final class AppModel: ObservableObject {
             let failurePrefix =
                 undoneCompletion ? "已撤回完成 · 会话未能打开：" : completedPrevious ? "上一项已完成 · 下一项未能打开：" : "未能打开："
             guard let value = session.openURL,
-                let validated = SessionStore.validatedOpenURL(value), let url = URL(string: validated)
+                let validated = store.validatedOpenURL(value), let url = URL(string: validated)
             else {
                 navigation.didFailToOpen(session.id, action: action)
                 let reason = session.openUnavailableReason ?? "尚无有效的来源链接，可在会话右键菜单中设置来源链接。"
@@ -854,7 +1251,7 @@ final class AppModel: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "设置来源链接"
         alert.informativeText =
-            "粘贴 Codex 会话、飞书聊天/话题、DeepSeek Harness 或 Orca 会话链接以覆盖自动关联。dsh://open 或 orca://open 只打开应用。"
+            "粘贴 Codex 会话、飞书聊天/话题、DeepSeek Harness、Alma 或 Orca 会话链接以覆盖自动关联。dsh://open 或 orca://open 只打开应用。"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 430, height: 24))
         field.stringValue = session.openURL ?? ""
         field.placeholderString = "已核验的来源链接"

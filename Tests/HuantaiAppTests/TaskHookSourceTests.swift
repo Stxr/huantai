@@ -1,18 +1,26 @@
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 
 @testable import HuantaiApp
 
 final class TaskHookSourceTests: XCTestCase {
-    func testSourceSelectionAndConfiguredDirectoriesDefineHookTargets() {
-        let configuration = StoreConfiguration(
-            codexEnabled: false, deepSeekHarnessEnabled: true,
-            codexHome: "/custom/codex", deepSeekHarnessHome: "/custom/dsh")
-        let sources = TaskHookSources(
-            configuration: configuration,
-            codexHome: URL(fileURLWithPath: "/default/codex"),
-            deepSeekHarnessHome: URL(fileURLWithPath: "/default/dsh"))
+    @MainActor
+    func testSourceSelectionAndConfiguredDirectoriesDefineHookTargets() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SessionStore(
+            dataDirectory: root,
+            registry: BuiltinPlugins.makeDefaultRegistry(
+                codexDirectory: URL(fileURLWithPath: "/default/codex"),
+                deepSeekHarnessDirectory: URL(fileURLWithPath: "/default/dsh")))
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: false)
+        try store.setPluginOptions(id: BuiltinPluginID.codex, options: ["home": .string("/custom/codex")])
+        try store.setPluginOptions(
+            id: BuiltinPluginID.deepSeekHarness, options: ["home": .string("/custom/dsh")])
+        let model = AppModel(startServices: false, store: store)
+        let sources = model.taskHookSources
         XCTAssertNil(sources.codexHome)
         XCTAssertEqual(sources.deepSeekHarnessHome?.path, "/custom/dsh")
     }

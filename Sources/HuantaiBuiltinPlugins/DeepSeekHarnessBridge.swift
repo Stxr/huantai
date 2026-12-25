@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HuantaiCore
 
 /// The target travels only inside Huantai; the official application is launched without this URL.
 struct DeepSeekHarnessOpenTarget: Equatable {

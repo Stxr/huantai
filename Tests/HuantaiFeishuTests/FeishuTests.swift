@@ -1,10 +1,15 @@
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 
 @testable import HuantaiFeishu
 
 final class FeishuTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private let now = Date(timeIntervalSince1970: 2_000_000)
     private func fixture() throws -> (URL, FeishuBotConfiguration, FeishuBotBinding) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -21,10 +26,23 @@ final class FeishuTests: XCTestCase {
                     lastAIReplyAt: now.addingTimeInterval(-Double(index) * 86400), isFavorite: index % 2 == 0,
                     openURL: "lark://applink.feishu.cn/client/chat/open?openChatId=oc_fixture")
             },
-            usage: .init(
-                weekly: .init(
-                    usedPercent: 1, windowDurationMins: 10080, resetsAt: now.addingTimeInterval(7 * 86400)),
-                resetCount: 3), sources: [], updatedAt: now)
+            usage: UsageSummary(providers: [
+                QuotaProviderSnapshot(
+                    pluginID: BuiltinPluginID.codexQuota,
+                    name: "Codex",
+                    tracks: [
+                        QuotaTrack(
+                            id: "default", name: "Codex",
+                            windows: [
+                                QuotaWindow(
+                                    id: "weekly", label: "周额度", usedPercent: 1,
+                                    windowDurationMins: 10080,
+                                    resetsAt: now.addingTimeInterval(7 * 86400), isPrimary: true)
+                            ],
+                            resetCount: 3)
+                    ],
+                    observedAt: now, status: "合成额度", source: "synthetic")
+            ]), sources: [], updatedAt: now)
     }
     private func message(
         _ command: String, id: String = "om_test", owner: String = "ou_owner", chat: String = "oc_owner",
@@ -205,33 +223,42 @@ final class FeishuTests: XCTestCase {
         let (root, _, binding) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         var withAgy = snapshot()
-        withAgy.usage.agy = AgyUsageSummary(
-            groups: [
-                AgyUsageGroup(
-                    id: "gemini", name: "Gemini Models",
-                    weekly: UsageWindow(
-                        usedPercent: 13, windowDurationMins: 10080,
-                        resetsAt: now.addingTimeInterval(6 * 86400)),
-                    fiveHour: UsageWindow(
-                        usedPercent: 7, windowDurationMins: 300,
-                        resetsAt: now.addingTimeInterval(3600))),
-                AgyUsageGroup(
-                    id: "claude-gpt", name: "Claude and GPT models",
-                    weekly: UsageWindow(
-                        usedPercent: 66, windowDurationMins: 10080,
-                        resetsAt: now.addingTimeInterval(4 * 86400)),
-                    fiveHour: UsageWindow(
-                        usedPercent: 33, windowDurationMins: 300,
-                        resetsAt: now.addingTimeInterval(3600))),
-            ],
-            observedAt: now, status: "AGY CLI 实时读取", source: "agy-cli")
+        withAgy.usage.providers.append(
+            QuotaProviderSnapshot(
+                pluginID: BuiltinPluginID.agyQuota,
+                name: "AGY",
+                tracks: [
+                    QuotaTrack(
+                        id: "gemini", name: "Gemini",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: 13,
+                                windowDurationMins: 10080, resetsAt: now.addingTimeInterval(6 * 86400),
+                                isPrimary: true),
+                            QuotaWindow(
+                                id: "5h", label: "5h", usedPercent: 7,
+                                windowDurationMins: 300, resetsAt: now.addingTimeInterval(3600)),
+                        ]),
+                    QuotaTrack(
+                        id: "claude-gpt", name: "Claude & GPT",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: 66,
+                                windowDurationMins: 10080, resetsAt: now.addingTimeInterval(4 * 86400),
+                                isPrimary: true),
+                            QuotaWindow(
+                                id: "5h", label: "5h", usedPercent: 33,
+                                windowDurationMins: 300, resetsAt: now.addingTimeInterval(3600)),
+                        ]),
+                ],
+                observedAt: now, status: "AGY CLI 实时读取", source: "agy-cli"))
         let card = try FeishuDashboardCard.json(snapshot: withAgy, binding: binding, now: now)
         let text = String(decoding: card, as: UTF8.self)
         XCTAssertTrue(text.contains("AGY · Gemini"))
-        XCTAssertTrue(text.contains("周剩余 87%"))
+        XCTAssertTrue(text.contains("剩余 87%"))
         XCTAssertTrue(text.contains("5h 剩余 93%"))
         XCTAssertTrue(text.contains("AGY · Claude &amp; GPT"))
-        XCTAssertTrue(text.contains("周剩余 34%"))
+        XCTAssertTrue(text.contains("剩余 34%"))
     }
 
     func testSingleListenerLockIsReleasedAndFilterChangesDoNotReplaceBinding() throws {

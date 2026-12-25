@@ -13,11 +13,14 @@ enum BotmuxSentMessage {
         else { return nil }
         if command.first.map({ URL(fileURLWithPath: $0).lastPathComponent }) == "botmux",
             command.dropFirst().first == "send", let index = command.firstIndex(of: "--text"),
-            command.indices.contains(index + 1) {
+            command.indices.contains(index + 1)
+        {
             return command[index + 1]
         }
-        guard command.count == 3, ["bash", "zsh", "sh"].contains(URL(fileURLWithPath: command[0]).lastPathComponent),
-            ["-c", "-lc"].contains(command[1]) else { return nil }
+        guard command.count == 3,
+            ["bash", "zsh", "sh"].contains(URL(fileURLWithPath: command[0]).lastPathComponent),
+            ["-c", "-lc"].contains(command[1])
+        else { return nil }
         return heredocBody(command[2])
     }
 
@@ -26,7 +29,8 @@ enum BotmuxSentMessage {
             guard let data = String(line).data(using: .utf8),
                 let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                 result["success"] as? Bool == true,
-                let id = result["messageId"] as? String else { return false }
+                let id = result["messageId"] as? String
+            else { return false }
             return id.hasPrefix("om_")
         }
     }

@@ -1,9 +1,14 @@
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class CodexRateLimitsClientTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private var root: URL!
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -12,7 +17,6 @@ final class CodexRateLimitsClientTests: XCTestCase {
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
 
-    /// A synthetic child speaks just the documented stdio handshake. It never invokes Codex.
     private func executable(response: String, delay: Bool = false, excludeDetails: Bool = false) throws -> URL
     {
         let url = root.appendingPathComponent("synthetic-app-server")
@@ -45,16 +49,17 @@ final class CodexRateLimitsClientTests: XCTestCase {
         let response = """
             {"id":2,"result":{"rateLimits":{"primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":1791240000},"secondary":null},"rateLimitsByLimitId":{"codex":{"primary":null,"secondary":{"usedPercent":48,"windowDurationMins":10080,"resetsAt":1791240000}}},"rateLimitResetCredits":{"availableCount":"2","credits":[{"id":"SYNTHETIC_CREDIT_MUST_NOT_PERSIST"}]},"accountId":"SYNTHETIC_ACCOUNT_MUST_NOT_PERSIST","rateLimitUpsell":{"body":"SYNTHETIC_BANNER_MUST_NOT_PERSIST"}}}
             """
-        let summary = try CodexRateLimitsClient().fetch(
+        let snapshot = try CodexRateLimitsClient().fetch(
             executable: executable(response: response), timeout: 2)
-        XCTAssertEqual(summary.weekly?.usedPercent, 48)
-        XCTAssertEqual(summary.weekly?.windowDurationMins, 10080)
-        XCTAssertEqual(summary.weekly?.resetsAt.timeIntervalSince1970, 1_791_240_000)
-        XCTAssertEqual(summary.resetCount, 2)
-        XCTAssertNotNil(summary.observedAt)
-        XCTAssertEqual(summary.status, "Codex app-server 实时读取")
-        XCTAssertEqual(summary.source, "codex-app-server")
-        let persisted = String(decoding: try HuantaiJSON.encoder().encode(summary), as: UTF8.self)
+        let track = try XCTUnwrap(snapshot.tracks.first)
+        XCTAssertEqual(track.primaryWindow?.usedPercent, 48)
+        XCTAssertEqual(track.primaryWindow?.windowDurationMins, 10080)
+        XCTAssertEqual(track.primaryWindow?.resetsAt.timeIntervalSince1970, 1_791_240_000)
+        XCTAssertEqual(track.resetCount, 2)
+        XCTAssertNotNil(snapshot.observedAt)
+        XCTAssertEqual(snapshot.status, "Codex app-server 实时读取")
+        XCTAssertEqual(snapshot.source, "codex-app-server")
+        let persisted = String(decoding: try HuantaiJSON.encoder().encode(snapshot), as: UTF8.self)
         XCTAssertFalse(persisted.contains("SYNTHETIC_ACCOUNT"))
         XCTAssertFalse(persisted.contains("SYNTHETIC_CREDIT"))
         XCTAssertFalse(persisted.contains("SYNTHETIC_BANNER"))
@@ -74,12 +79,12 @@ final class CodexRateLimitsClientTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtime.path)
 
         for environment in [["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], [:]] {
-            let summary = try CodexRateLimitsClient(environment: environment).fetch(
+            let snapshot = try CodexRateLimitsClient(environment: environment).fetch(
                 executable: launcher, timeout: 2)
-            XCTAssertEqual(summary.weekly?.usedPercent, 32)
+            XCTAssertEqual(snapshot.tracks.first?.primaryWindow?.usedPercent, 32)
             let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
             XCTAssertEqual(
-                UsageDate.resetText(resetsAt: summary.weekly?.resetsAt, timeZone: zone),
+                UsageDate.resetText(resetsAt: snapshot.tracks.first?.primaryWindow?.resetsAt, timeZone: zone),
                 "11-18(周三) 23:26 重置")
         }
     }
@@ -100,57 +105,75 @@ final class CodexRateLimitsClientTests: XCTestCase {
 
     func testBalanceOnlySnapshotIsUsableWithoutAWeeklyWindowOrResetCards() throws {
         let data = Data(#"{"rateLimits":{"credits":{"hasCredits":true,"balance":"12345.75"}}}"#.utf8)
-        let summary = try UsageSnapshotImporter.decode(data)
-        XCTAssertNil(summary.weekly)
-        XCTAssertNil(summary.resetCount)
-        XCTAssertEqual(summary.credits?.balance, 12345.75)
-        XCTAssertEqual(summary.credits?.displayValue, "12,346")
+        let snapshot = try UsageSnapshotImporter.decode(data)
+        let track = try XCTUnwrap(snapshot.tracks.first)
+        XCTAssertNil(track.primaryWindow)
+        XCTAssertNil(track.resetCount)
+        XCTAssertEqual(track.balance?.amount, 12345.75)
+        XCTAssertEqual(track.balance?.displayValue, "12,346")
     }
 
-    func testCreditTargetStaysFixedAcrossSpendingAndRestartsThenResetsAtMidnight() throws {
+    func testBalanceReserveStaysFixedAcrossSpendingAndRestartsThenResetsAtMidnight() throws {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: today))
         let lastDay = try XCTUnwrap(calendar.date(byAdding: .day, value: 2, to: today))
-        func refresh(_ balance: Double, at date: Date) throws -> UsageSummary {
-            let store = SessionStore(dataDirectory: root)
-            let data = Data(#"{"rateLimits":{"credits":{"balance":\#(balance)}}}"#.utf8)
-            let credits = try UsageSnapshotImporter.decode(data).credits
-            return try store.refreshUsage(
-                fetchCodex: {
-                    UsageSummary(credits: credits, observedAt: date, source: "codex-app-server")
-                },
-                fetchAgy: { throw AgyQuotaError.timeout })
+        func refresh(_ balance: Double, at date: Date) throws -> QuotaProviderSnapshot {
+            let registry = PluginRegistry()
+            registry.register(
+                StubQuotaPlugin(id: BuiltinPluginID.codexQuota, name: "Codex") { _ in
+                    QuotaProviderSnapshot(
+                        pluginID: BuiltinPluginID.codexQuota,
+                        name: "Codex",
+                        tracks: [
+                            QuotaTrack(
+                                id: "default", name: "Codex",
+                                balance: QuotaBalance(
+                                    label: "Credits", amount: balance, supportsDailyReserve: true))
+                        ],
+                        observedAt: date, status: "实时读取", source: "codex-app-server")
+                })
+            let store = SessionStore(dataDirectory: root, registry: registry)
+            let usage = try store.refreshUsage()
+            return try XCTUnwrap(usage.provider(id: BuiltinPluginID.codexQuota))
         }
         let opening = try refresh(300.75, at: today)
-        let plan = try XCTUnwrap(opening.creditBudget(through: lastDay, now: today))
+        let plan = try XCTUnwrap(opening.balanceBudget(trackID: "default", through: lastDay, now: today))
         XCTAssertEqual(plan.reserve, 200.5)
         XCTAssertEqual(plan.reserveText, "今日至少留 201")
         XCTAssertEqual(plan.availableText, "今日还能用 100")
 
         let later = tomorrow.addingTimeInterval(-1)
         let spent = try refresh(245.5, at: later)
-        let current = try XCTUnwrap(spent.creditBudget(through: lastDay, now: later))
+        let current = try XCTUnwrap(spent.balanceBudget(trackID: "default", through: lastDay, now: later))
         XCTAssertEqual(current.reserve, plan.reserve)
         XCTAssertEqual(current.remaining, 45)
-        XCTAssertNil(spent.creditBudget(through: lastDay, now: tomorrow))
+        XCTAssertNil(spent.balanceBudget(trackID: "default", through: lastDay, now: tomorrow))
         let atTarget = try refresh(201, at: later)
-        XCTAssertEqual(atTarget.creditBudget(through: lastDay, now: later)?.availableText, "已到今日安全线")
+        XCTAssertEqual(
+            atTarget.balanceBudget(trackID: "default", through: lastDay, now: later)?.availableText,
+            "已到今日安全线")
 
-        let store = SessionStore(dataDirectory: root)
-        XCTAssertThrowsError(
-            try store.refreshUsage(
-                fetchCodex: { throw CodexRateLimitsError.timeout }, fetchAgy: { throw AgyQuotaError.timeout })
-        )
-        XCTAssertNil(store.cachedUsage().creditBudget(through: lastDay, now: later))
+        let failingReg = PluginRegistry()
+        failingReg.register(
+            StubQuotaPlugin(id: BuiltinPluginID.codexQuota, name: "Codex") { _ in
+                throw CodexRateLimitsError.timeout
+            })
+        let failingStore = SessionStore(dataDirectory: root, registry: failingReg)
+        XCTAssertThrowsError(try failingStore.refreshUsage())
+        let cached = try XCTUnwrap(failingStore.cachedUsage().provider(id: BuiltinPluginID.codexQuota))
+        XCTAssertNil(cached.balanceBudget(trackID: "default", through: lastDay, now: later))
 
         let over = try refresh(192.5, at: later)
-        XCTAssertEqual(over.creditBudget(through: lastDay, now: later)?.availableText, "今日已超出 8")
+        XCTAssertEqual(
+            over.balanceBudget(trackID: "default", through: lastDay, now: later)?.availableText,
+            "今日已超出 8")
 
         let next = try refresh(192.5, at: tomorrow)
-        XCTAssertEqual(next.creditBudget(through: lastDay, now: tomorrow)?.reserve, 96.25)
-        XCTAssertEqual(next.creditBudget(through: tomorrow, now: tomorrow)?.reserve, 0)
-        XCTAssertNil(next.creditBudget(through: today, now: tomorrow))
+        XCTAssertEqual(
+            next.balanceBudget(trackID: "default", through: lastDay, now: tomorrow)?.reserve, 96.25)
+        XCTAssertEqual(next.balanceBudget(trackID: "default", through: tomorrow, now: tomorrow)?.reserve, 0)
+        XCTAssertNil(next.balanceBudget(trackID: "default", through: today, now: tomorrow))
     }
 
     func testCodexBalanceIsSeparateFromCardsAndSurvivesCaching() throws {
@@ -162,17 +185,19 @@ final class CodexRateLimitsClientTests: XCTestCase {
             }}
             """.replacingOccurrences(of: "\n", with: "")
         let live = try CodexRateLimitsClient().fetch(executable: executable(response: response), timeout: 2)
-        XCTAssertEqual(live.credits?.balance, 128.375)
-        XCTAssertEqual(live.resetCount, 3)
+        XCTAssertEqual(live.tracks.first?.balance?.amount, 128.375)
+        XCTAssertEqual(live.tracks.first?.resetCount, 3)
         let cached = try HuantaiJSON.encoder().encode(live)
         XCTAssertFalse(String(decoding: cached, as: UTF8.self).contains("PRIVATE"))
-        let restored = try HuantaiJSON.decoder().decode(UsageSummary.self, from: cached)
-        XCTAssertEqual(restored.credits, live.credits)
-        XCTAssertEqual(try UsageSnapshotImporter.decode(Data(response.utf8)).credits, live.credits)
+        let restored = try HuantaiJSON.decoder().decode(QuotaProviderSnapshot.self, from: cached)
+        XCTAssertEqual(restored.tracks.first?.balance, live.tracks.first?.balance)
+        XCTAssertEqual(
+            try UsageSnapshotImporter.decode(Data(response.utf8)).tracks.first?.balance?.amount,
+            live.tracks.first?.balance?.amount)
     }
 
     func testCreditStatesDoNotHideWeeklyUsage() throws {
-        func summary(_ credits: String) throws -> UsageSummary {
+        func snapshot(_ credits: String) throws -> QuotaProviderSnapshot {
             let response = """
                 {"rateLimits":{"credits":\(credits)},"rateLimitsByLimitId":{"codex":{
                   "secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1791240000}
@@ -180,22 +205,25 @@ final class CodexRateLimitsClientTests: XCTestCase {
                 """
             return try UsageSnapshotImporter.decode(Data(response.utf8))
         }
-        XCTAssertEqual(try summary(#"{"balance":0,"hasCredits":false}"#).credits?.displayValue, "0")
-        XCTAssertEqual(try summary(#"{"unlimited":true,"balance":null}"#).credits?.displayValue, "不限量")
+        XCTAssertEqual(
+            try snapshot(#"{"balance":0,"hasCredits":false}"#).tracks.first?.balance?.displayValue, "0")
+        XCTAssertEqual(
+            try snapshot(#"{"unlimited":true,"balance":null}"#).tracks.first?.balance?.displayValue, "不限量")
         for value in ["null", "false", "{}", #"{"balance":"NaN"}"#, #"{"balance":-1}"#] {
-            let usage = try summary(value)
-            XCTAssertNil(usage.credits)
-            XCTAssertEqual(usage.weekly?.usedPercent, 12)
+            let snap = try snapshot(value)
+            XCTAssertNil(snap.tracks.first?.balance)
+            XCTAssertEqual(snap.tracks.first?.primaryWindow?.usedPercent, 12)
         }
     }
 
     func testResetCreditExpirationKeepsNullUnknownAndIncompleteDetailsDistinct() throws {
         let response =
             #"{"id":2,"result":{"rateLimitResetCredits":{"availableCount":"5","credits":[{"id":"PRIVATE_CARD","title":"PRIVATE_TITLE","expiresAt":1791520200},{"expiresAt":null},{},{"expiresAt":-1}]}}}"#
-        let summary = try CodexRateLimitsClient().fetch(
+        let snapshot = try CodexRateLimitsClient().fetch(
             executable: executable(response: response), timeout: 2)
-        XCTAssertEqual(summary.resetCount, 5)
-        let credits = try XCTUnwrap(summary.resetCredits)
+        let track = try XCTUnwrap(snapshot.tracks.first)
+        XCTAssertEqual(track.resetCount, 5)
+        let credits = try XCTUnwrap(track.resetCredits)
         XCTAssertEqual(credits.count, 4)
         XCTAssertEqual(credits[0].expiresAt?.timeIntervalSince1970, 1_791_520_200)
         XCTAssertTrue(credits[0].expirationKnown)
@@ -203,22 +231,22 @@ final class CodexRateLimitsClientTests: XCTestCase {
         XCTAssertTrue(credits[1].expirationKnown)
         XCTAssertFalse(credits[2].expirationKnown)
         XCTAssertFalse(credits[3].expirationKnown)
-        let encoded = try HuantaiJSON.encoder().encode(summary)
+        let encoded = try HuantaiJSON.encoder().encode(snapshot)
         XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("PRIVATE_"))
-        let decoded = try HuantaiJSON.decoder().decode(UsageSummary.self, from: encoded)
-        XCTAssertEqual(decoded.resetCredits, summary.resetCredits)
-        XCTAssertEqual(decoded.resetCount, summary.resetCount)
+        let decoded = try HuantaiJSON.decoder().decode(QuotaProviderSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.tracks.first?.resetCredits, credits)
+        XCTAssertEqual(decoded.tracks.first?.resetCount, 5)
         XCTAssertEqual(
             try XCTUnwrap(decoded.observedAt).timeIntervalSince1970,
-            try XCTUnwrap(summary.observedAt).timeIntervalSince1970, accuracy: 0.001)
+            try XCTUnwrap(snapshot.observedAt).timeIntervalSince1970, accuracy: 0.001)
         let imported = try UsageSnapshotImporter.decode(Data(response.utf8))
-        XCTAssertEqual(imported.resetCredits, credits)
+        XCTAssertEqual(imported.tracks.first?.resetCredits, credits)
         let countOnly = #"{"id":2,"result":{"rateLimitResetCredits":{"availableCount":2,"credits":null}}}"#
         let count = try CodexRateLimitsClient().fetch(
             executable: executable(response: countOnly, excludeDetails: true), timeout: 2,
             includeResetCreditDetails: false)
-        XCTAssertEqual(count.resetCount, 2)
-        XCTAssertNil(count.resetCredits)
+        XCTAssertEqual(count.tracks.first?.resetCount, 2)
+        XCTAssertNil(count.tracks.first?.resetCredits)
     }
 
     func testResetDateAndCardExpirationUseLocalDatesAndMinutePrecision() throws {
@@ -260,12 +288,12 @@ final class CodexRateLimitsClientTests: XCTestCase {
     func testAbsentWeeklyWindowAndNullCountStayUnavailable() throws {
         let response =
             "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":20,\"windowDurationMins\":300,\"resetsAt\":1791240000},\"secondary\":null},\"rateLimitResetCredits\":null}}"
-        let summary = try CodexRateLimitsClient().fetch(
+        let snapshot = try CodexRateLimitsClient().fetch(
             executable: executable(response: response), timeout: 2)
-        XCTAssertNil(summary.weekly)
-        XCTAssertNil(summary.resetCount)
-        XCTAssertEqual(summary.status, "Codex app-server 实时读取")
-        XCTAssertEqual(summary.source, "codex-app-server")
+        XCTAssertNil(snapshot.tracks.first?.primaryWindow)
+        XCTAssertNil(snapshot.tracks.first?.resetCount)
+        XCTAssertEqual(snapshot.status, "Codex app-server 实时读取")
+        XCTAssertEqual(snapshot.source, "codex-app-server")
     }
 
     func testFloatingPointExtremesAndNonpositiveResetsCannotBecomeWeeklyWindows() throws {
@@ -273,10 +301,10 @@ final class CodexRateLimitsClientTests: XCTestCase {
         for (reset, used) in values {
             let response =
                 "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":null,\"secondary\":{\"usedPercent\":\(used),\"windowDurationMins\":10080,\"resetsAt\":\(reset)}},\"rateLimitResetCredits\":null}}"
-            let summary = try CodexRateLimitsClient().fetch(
+            let snapshot = try CodexRateLimitsClient().fetch(
                 executable: executable(response: response), timeout: 2)
-            XCTAssertNil(summary.weekly)
-            XCTAssertNil(summary.resetCount)
+            XCTAssertNil(snapshot.tracks.first?.primaryWindow)
+            XCTAssertNil(snapshot.tracks.first?.resetCount)
         }
     }
 

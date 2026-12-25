@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import SwiftUI
 
@@ -56,19 +57,14 @@ struct TaskHookSettingView: View {
     }
 }
 
+enum TaskHookSource: String, CaseIterable, Hashable {
+    case codex
+    case deepSeekHarness
+}
+
 struct TaskHookSources: Equatable {
     var codexHome: URL?
     var deepSeekHarnessHome: URL?
-
-    init(configuration: StoreConfiguration, codexHome: URL, deepSeekHarnessHome: URL) {
-        self.codexHome =
-            configuration.codexEnabled
-            ? configuration.codexHome.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? codexHome : nil
-        self.deepSeekHarnessHome =
-            configuration.deepSeekHarnessEnabled
-            ? configuration.deepSeekHarnessHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
-                ?? deepSeekHarnessHome : nil
-    }
 
     init(codexHome: URL? = nil, deepSeekHarnessHome: URL? = nil) {
         self.codexHome = codexHome
@@ -120,23 +116,21 @@ struct TaskHookConfiguration: Codable {
         try values.encode(deepSeekHarnessHome, forKey: .deepSeekHarnessHome)
     }
 
-    func accepts(_ source: SessionSource, home: String) -> Bool {
+    func accepts(_ source: TaskHookSource, home: String) -> Bool {
         let active: String?
         switch source {
         case .codex: active = codexHome
         case .deepSeekHarness: active = deepSeekHarnessHome
-        case .orca: active = nil
         }
         return enabled
             && active.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
                 == URL(fileURLWithPath: home).standardizedFileURL.path
     }
 
-    func permits(_ source: SessionSource) -> Bool {
+    func permits(_ source: TaskHookSource) -> Bool {
         switch source {
         case .codex: return enabled && codexHome != nil
         case .deepSeekHarness: return enabled && deepSeekHarnessHome != nil
-        case .orca: return false
         }
     }
 }
@@ -354,14 +348,14 @@ final class TaskHookManager: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var errorMessage: String?
     let installation: CodexHookInstallation
-    var onTaskStateChanged: ((SessionSource, CodexTaskState) -> Void)?
+    var onTaskStateChanged: ((TaskHookSource, CodexTaskState) -> Void)?
     private let queue = DispatchQueue(label: "huantai.task-hooks", qos: .utility)
     private let audioQueue = DispatchQueue(label: "huantai.task-sounds", qos: .utility)
     private let playerLock = NSLock()
     private var player: Process?
     private var cancelledPlayers = Set<ObjectIdentifier>()
-    private var playbackGeneration: [SessionSource: Int] = [:]
-    private var playerSource: SessionSource?
+    private var playbackGeneration: [TaskHookSource: Int] = [:]
+    private var playerSource: TaskHookSource?
     private var monitoredCodexHome: String?
     private var hasSynchronized = false
     private var pendingUpdates = 0
@@ -425,7 +419,7 @@ final class TaskHookManager: ObservableObject {
             let value = requested ?? old.enabled
             let nextCodex = value ? sources.codexHome?.standardizedFileURL.path : nil
             let nextDSH = value ? sources.deepSeekHarnessHome?.standardizedFileURL.path : nil
-            var changed = Set<SessionSource>()
+            var changed = Set<TaskHookSource>()
             if old.codexHome != nextCodex || !value { changed.insert(.codex) }
             if old.deepSeekHarnessHome != nextDSH || !value { changed.insert(.deepSeekHarness) }
             self.stopMonitoring(changed: changed)
@@ -545,7 +539,7 @@ final class TaskHookManager: ObservableObject {
         }
     }
 
-    private func stopMonitoring(changed: Set<SessionSource>) {
+    private func stopMonitoring(changed: Set<TaskHookSource>) {
         timer?.cancel()
         timer = nil
         if changed.contains(.codex) {
@@ -561,13 +555,13 @@ final class TaskHookManager: ObservableObject {
         playerLock.unlock()
     }
 
-    private func notifyTaskStateChanged(_ state: CodexTaskState, source: SessionSource) {
+    private func notifyTaskStateChanged(_ state: CodexTaskState, source: TaskHookSource) {
         let handler = onTaskStateChanged
         guard let handler else { return }
         DispatchQueue.main.async { handler(source, state) }
     }
 
-    private func play(_ state: CodexTaskState, source: SessionSource) {
+    private func play(_ state: CodexTaskState, source: TaskHookSource) {
         let enqueuedAt = Date()
         playerLock.lock()
         let generation = playbackGeneration[source, default: 0]

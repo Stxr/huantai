@@ -4,17 +4,25 @@
 
 ## 结构
 
-- `HuantaiCore`：会话索引、增量扫描、账户额度、原生链接、状态持久化及导航。
-- `HuantaiApp`：AppKit 菜单栏与浮窗，SwiftUI 列表、设置和 Toast。
-- `HuantaiWeb`：仅监听本机的 HTTP 服务与详情界面。
-- `HuantaiFeishu`：App/CLI 共用的飞书机器人配置、长连接、卡片与账号配对。
-- `ht`：共享 Core 的命令行入口。
+- `HuantaiCore`（**零依赖**，`dependencies: []`）：通用会话模型、通用额度与节奏计算引擎（`QuotaModels` / `UsageProjection`）、本地索引与状态持久化（`SessionStore`）、跨源搜索与导航、以及插件注册表 / 配置存储（`plugins.json`）/ 外部 JS/TS 插件宿主。不包含 SQLite 或任何外部产品代码。
+- `HuantaiBuiltinPlugins`（依赖 `HuantaiCore` 与系统 `CSQLite`）：默认内置的 11 个插件实现——会话来源（`codex`、`codex-remote`、`deepseek-harness`、`orca`、`alma`）、会话增强（`botmux`、`orca`）、额度来源（`codex-quota`、`agy-quota`）及扩展开关（`local-web`、`feishu-bot`、`task-hooks`），以及 Codex/AGY/Botmux/DSH/Orca/Alma 各自的扫描器、打开器与客户端。
+- `HuantaiApp`：AppKit 菜单栏与浮窗，SwiftUI 列表、动态多插件额度视图、插件管理与设置页、Toast 及任务音效 Hook 管理。
+- `HuantaiWeb`（仅依赖 `HuantaiCore`）：仅监听本机的 HTTP 服务与通用详情界面，按 `usage.providers` 动态渲染所有内置与外部额度插件。
+- `HuantaiFeishu`（仅依赖 `HuantaiCore`）：App/CLI 共用的飞书机器人配置、长连接、通用多额度看板卡片与账号配对。
+- `ht`：共享 Core、BuiltinPlugins 与 Feishu 的命令行入口（含 `ht plugin` 管理子命令）。
 
-不依赖第三方 Swift 包。SQLite 通过系统模块链接，App 使用系统的 AppKit、SwiftUI、Carbon 和 ServiceManagement。
+不依赖第三方 Swift 包。SQLite 仅在 `HuantaiBuiltinPlugins` 中通过系统模块链接，App 使用系统的 AppKit、SwiftUI、Carbon 和 ServiceManagement。
+
+## 插件系统与外部插件宿主
+
+- `PluginRegistry` 负责管理所有已注册的内置插件与已启用的外部插件，提供统一的会话扫描、会话增强、正文搜索、URL 校验/打开与额度聚合入口。
+- `PluginConfigStore` 以原子写入维护 `<HUANTAI_HOME>/plugins.json`（0600 权限），统一管理内置插件开关、预设（`all` / `essentials`）、各插件 `options`（包括内置来源的自定义 `home` 目录与 `codex-remote` 的 SSH `targets`）以及外部插件清单。
+- `ExternalPluginHost` 通过短生命周期子进程执行外部 JS/TS 插件：优先使用本机 `bun`，不可用时自动回退至 `node`（对 `.ts`/`.mts` 启用 `--no-warnings --experimental-strip-types`），也可通过 `HUANTAI_PLUGIN_RUNTIME` 覆盖。插件内 `console.log` 重定向至 `stderr`，严格隔离 JSON 协议输出。
+- `ExternalPluginInstaller` 支持从本地文件、本地目录、`github:owner/repo` / Git URL 及 `npm:<pkg>` 安装插件至 `<HUANTAI_HOME>/plugins/<id>/`。完整协议见[插件架构与开发指南](plugins.md)。
 
 DeepSeek Harness 的 Zstandard 记录通过已有 Node.js 24+ 的内置解码器、本机官方桌面客户端的 Electron 运行时或已安装的 zstd 只读解压，不启动 Harness 服务，也不触发会话迁移。普通 JSONL 不需要解码运行时；压缩解码缺失或失败会显示具体来源不可读状态。
 
-可选任务 Hook 由 `TaskHookManager` 管理：默认关闭，实际安装范围为音效总开关与 `StoreConfiguration` 中启用来源的交集。来源更新先同步 Hook，再刷新索引，索引读取失败不会阻止停用 Hook；忙碌期间的来源更新串行执行，不丢弃。Codex 按命令精确合并/移除 `UserPromptSubmit`、`Stop`、`Interrupt`，保留其他配置；回调只提交转录路径，不保存提示或回复。独立 `CodexTaskMonitor` 增量监听生命周期，避免历史补播与同轮重复提醒。当前 Codex 0.160.1 的失败任务会持久化为带 `error` 的 `task_complete`，必须检查该字段；不能只按事件名播放完成音效，也不能用工具非零退出或手动中断冒充任务失败。
+可选任务 Hook 由 `TaskHookManager` 管理：受 `task-hooks` 内置扩展插件开关与任务音效总开关控制，实际安装范围为总开关与 `plugins.json` 中已启用内置来源（`codex`、`deepseek-harness`）及其目录选项的交集。来源更新先同步 Hook，再刷新索引，索引读取失败不会阻止停用 Hook；忙碌期间的来源更新串行执行，不丢弃。Codex 按命令精确合并/移除 `UserPromptSubmit`、`Stop`、`Interrupt`，保留其他配置；回调只提交转录路径，不保存提示或回复。独立 `CodexTaskMonitor` 增量监听生命周期，避免历史补播与同轮重复提醒。当前 Codex 0.160.1 的失败任务会持久化为带 `error` 的 `task_complete`，必须检查该字段；不能只按事件名播放完成音效，也不能用工具非零退出或手动中断冒充任务失败。
 
 DeepSeek Harness 使用官方 `session/event` 的 `turn/start`、`turn/end`，通过机器级 `cordis.patch.yml` 插入随 App 分发的 `HuantaiDSHHook.mjs`，支持共享该数据目录的 CLI / 桌面 profiles。插件只写状态、会话/轮次标识、来源目录与时间戳，不读取或保存正文。`completed` 对应完成，`error` / `blocked` / `max-tokens` 对应失败，`aborted` / `interrupted` 静默；子 agent 不单独提醒。启动与重新勾选不补播旧信号，短任务按时间排序，终态去重。移除标记块时保留其他 patch 原文，现有 YAML 用官方运行时的 `!!js` 方言校验，损坏配置不覆盖。来源取消先持久化 gate，已加载的插件与该来源排队音效也立即停用；其他来源保留扫描偏移和播放队列，不丢失进行中任务的终态。清理失败保留路径以重试。
 
@@ -66,11 +74,11 @@ HUANTAI_HOME="$PWD/.local/ui-fixture/state" \
 
 ## 数据处理
 
-默认读取 Codex 的 `state_5.sqlite` 元数据及允许目录下的 JSONL。SQLite 只读打开；日志只提取可见 AI 回复时间与最多320字符的最后回复短预览，不保存完整对话。过滤用户、分析和工具内容，软链接不能越过允许路径。
+内置 Codex 插件默认读取 `state_5.sqlite` 元数据及允许目录下的 JSONL。SQLite 只读打开；日志只提取可见 AI 回复时间与最多320字符的最后回复短预览，不保存完整对话。过滤用户、分析和工具内容，软链接不能越过允许路径。
 
 收藏和完成状态保存在换台自己的状态文件中，不删除或归档来源会话。缓存使用文件标识、大小、修改时间和解析版本失效；完整行后的游标支持追加读取，截断或替换回退全量扫描。
 
-额度通过已登录 `codex app-server` 的最小只读请求获取，不读取认证文件、不发起登录、不授予新权限。失败可以保留上次摘要，但须明确标记其状态。
+额度由各个已启用的额度插件（如内置 `codex-quota`、`agy-quota` 或外部私有 Token Plan 插件）分别只读获取，统一汇总为 `UsageSummary.providers` 并保存在 `usage.json`。单个插件失败时保留该插件的上次缓存并标明状态，不影响其他插件刷新。
 
 ## 公开内容
 

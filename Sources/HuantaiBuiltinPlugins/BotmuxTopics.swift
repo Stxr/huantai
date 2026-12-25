@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HuantaiCore
 
 /// Codo-compatible, optional enrichment. Only supplemental IDs belong to Huantai;
 /// Botmux databases and credentials are never modified or opened by this resolver.

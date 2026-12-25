@@ -1,6 +1,7 @@
 import CSQLite
 import Darwin
 import Foundation
+import HuantaiCore
 
 struct OrcaCodexAssociation: Equatable {
     var orcaSessionID: String

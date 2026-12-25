@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiCore
 
 public enum CodexTaskState: String, CaseIterable, Codable, Sendable {
     case started, completed, failed

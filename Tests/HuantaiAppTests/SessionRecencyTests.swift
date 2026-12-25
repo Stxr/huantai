@@ -1,3 +1,4 @@
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 

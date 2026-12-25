@@ -1,9 +1,14 @@
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class AgyQuotaClientTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private var root: URL!
 
     override func setUpWithError() throws {
@@ -35,25 +40,26 @@ final class AgyQuotaClientTests: XCTestCase {
         let payload = #"""
             {"conversation_id":"PRIVATE_CONV_ID","status":"SUCCESS","command":{"name":"usage","data":{"description":"PRIVATE_DESC","groups":[{"name":"Gemini Models","description":"PRIVATE_GROUP_DESC","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.87,"reset_time":"2026-12-03T07:12:45Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.93,"reset_time":"2026-11-27T08:00:27Z"}]},{"name":"Claude and GPT models","description":"PRIVATE_3P_DESC","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.335,"reset_time":"2026-12-01T13:15:00Z"},{"id":"3p-5h","window":"5h","remaining_fraction":0.67,"reset_time":"2026-11-27T07:21:27Z"}]}]}}}
             """#
-        let summary = try AgyQuotaClient().fetch(executable: executable(output: payload), timeout: 2)
-        XCTAssertEqual(summary.status, "AGY CLI 实时读取")
-        XCTAssertEqual(summary.source, "agy-cli")
-        XCTAssertNotNil(summary.observedAt)
-        XCTAssertEqual(summary.groups.count, 2)
+        let snapshot = try AgyQuotaClient().fetch(executable: executable(output: payload), timeout: 2)
+        XCTAssertEqual(snapshot.pluginID, BuiltinPluginID.agyQuota)
+        XCTAssertEqual(snapshot.status, "AGY CLI 实时读取")
+        XCTAssertEqual(snapshot.source, "agy-cli")
+        XCTAssertNotNil(snapshot.observedAt)
+        XCTAssertEqual(snapshot.tracks.count, 2)
 
-        let gemini = try XCTUnwrap(summary.group(id: "gemini"))
-        XCTAssertEqual(gemini.displayName, "Gemini")
-        XCTAssertEqual(try XCTUnwrap(gemini.weekly?.usedPercent), 13.0, accuracy: 0.0001)
-        XCTAssertEqual(gemini.weekly?.windowDurationMins, 10080)
-        XCTAssertEqual(try XCTUnwrap(gemini.fiveHour?.usedPercent), 7.0, accuracy: 0.0001)
-        XCTAssertEqual(gemini.fiveHour?.windowDurationMins, 300)
+        let gemini = try XCTUnwrap(snapshot.track(id: "gemini"))
+        XCTAssertEqual(gemini.name, "Gemini")
+        XCTAssertEqual(try XCTUnwrap(gemini.primaryWindow?.usedPercent), 13.0, accuracy: 0.0001)
+        XCTAssertEqual(gemini.primaryWindow?.windowDurationMins, 10080)
+        XCTAssertEqual(try XCTUnwrap(gemini.secondaryWindows.first?.usedPercent), 7.0, accuracy: 0.0001)
+        XCTAssertEqual(gemini.secondaryWindows.first?.windowDurationMins, 300)
 
-        let claude = try XCTUnwrap(summary.group(id: "claude-gpt"))
-        XCTAssertEqual(claude.displayName, "Claude & GPT")
-        XCTAssertEqual(try XCTUnwrap(claude.weekly?.usedPercent), 66.5, accuracy: 0.0001)
-        XCTAssertEqual(try XCTUnwrap(claude.fiveHour?.usedPercent), 33.0, accuracy: 0.0001)
+        let claude = try XCTUnwrap(snapshot.track(id: "claude-gpt"))
+        XCTAssertEqual(claude.name, "Claude & GPT")
+        XCTAssertEqual(try XCTUnwrap(claude.primaryWindow?.usedPercent), 66.5, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(claude.secondaryWindows.first?.usedPercent), 33.0, accuracy: 0.0001)
 
-        let persisted = String(decoding: try HuantaiJSON.encoder().encode(summary), as: UTF8.self)
+        let persisted = String(decoding: try HuantaiJSON.encoder().encode(snapshot), as: UTF8.self)
         XCTAssertFalse(persisted.contains("PRIVATE_"))
     }
 
@@ -88,47 +94,76 @@ final class AgyQuotaClientTests: XCTestCase {
         }
     }
 
-    func testSessionStoreRefreshUsageMergesCodexAndAgyIndependently() throws {
-        let store = SessionStore(
-            dataDirectory: root.appendingPathComponent("data", isDirectory: true),
-            codexDirectory: root.appendingPathComponent("codex", isDirectory: true),
-            botmuxDirectory: root.appendingPathComponent("botmux", isDirectory: true),
-            deepSeekHarnessDirectory: root.appendingPathComponent("dsh", isDirectory: true))
+    func testSessionStoreRefreshUsageMergesMultipleQuotaPluginsIndependently() throws {
+        let dataDir = root.appendingPathComponent("data", isDirectory: true)
         let reset = Date(timeIntervalSince1970: 1_796_281_965)
-        let agySummary = AgyUsageSummary(
-            groups: [
-                AgyUsageGroup(
-                    id: "gemini", name: "Gemini Models",
-                    weekly: UsageWindow(usedPercent: 15, windowDurationMins: 10080, resetsAt: reset),
-                    fiveHour: UsageWindow(usedPercent: 10, windowDurationMins: 300, resetsAt: reset))
+        let agySnap = QuotaProviderSnapshot(
+            pluginID: BuiltinPluginID.agyQuota, name: "AGY",
+            tracks: [
+                QuotaTrack(
+                    id: "gemini", name: "Gemini",
+                    windows: [
+                        QuotaWindow(
+                            id: "weekly", label: "周额度", usedPercent: 15, windowDurationMins: 10080,
+                            resetsAt: reset, isPrimary: true),
+                        QuotaWindow(
+                            id: "5h", label: "5h", usedPercent: 10, windowDurationMins: 300, resetsAt: reset),
+                    ])
             ],
             observedAt: Date(), status: "AGY CLI 实时读取", source: "agy-cli")
 
-        let agyOnly = try store.refreshUsage(
-            fetchCodex: { throw CodexRateLimitsError.executableUnavailable },
-            fetchAgy: { agySummary })
-        XCTAssertNil(agyOnly.weekly)
-        XCTAssertTrue(agyOnly.status.contains("额度读取失败"))
-        XCTAssertEqual(agyOnly.agy?.groups.count, 1)
-        XCTAssertEqual(agyOnly.agy?.status, "AGY CLI 实时读取")
-
-        let codexSummary = UsageSummary(
-            weekly: UsageWindow(usedPercent: 40, windowDurationMins: 10080, resetsAt: reset),
+        let codexSnap = QuotaProviderSnapshot(
+            pluginID: BuiltinPluginID.codexQuota, name: "Codex",
+            tracks: [
+                QuotaTrack(
+                    id: "default", name: "Codex",
+                    windows: [
+                        QuotaWindow(
+                            id: "weekly", label: "周额度", usedPercent: 40, windowDurationMins: 10080,
+                            resetsAt: reset, isPrimary: true)
+                    ])
+            ],
             observedAt: Date(), status: "Codex app-server 实时读取", source: "codex-app-server")
-        let codexOnly = try store.refreshUsage(
-            fetchCodex: { codexSummary },
-            fetchAgy: { throw AgyQuotaError.timeout })
-        XCTAssertEqual(codexOnly.weekly?.usedPercent, 40)
-        XCTAssertEqual(codexOnly.agy?.groups.count, 1)
-        XCTAssertTrue(codexOnly.agy?.status.contains("显示上次读取") == true)
 
-        XCTAssertThrowsError(
-            try store.refreshUsage(
-                fetchCodex: { throw CodexRateLimitsError.timeout },
-                fetchAgy: { throw AgyQuotaError.timeout })
-        )
-        let persisted = try store.snapshot().usage
-        XCTAssertEqual(persisted.weekly?.usedPercent, 40)
-        XCTAssertEqual(persisted.agy?.groups.count, 1)
+        let reg1 = PluginRegistry()
+        reg1.register(
+            StubQuotaPlugin(id: BuiltinPluginID.codexQuota, name: "Codex") { _ in
+                throw CodexRateLimitsError.executableUnavailable
+            })
+        reg1.register(StubQuotaPlugin(id: BuiltinPluginID.agyQuota, name: "AGY") { _ in agySnap })
+        let store1 = SessionStore(dataDirectory: dataDir, registry: reg1)
+        let agyOnly = try store1.refreshUsage()
+        XCTAssertNil(agyOnly.provider(id: BuiltinPluginID.codexQuota)?.tracks.first?.primaryWindow)
+        XCTAssertTrue(agyOnly.provider(id: BuiltinPluginID.codexQuota)?.status.contains("额度读取失败") == true)
+        XCTAssertEqual(agyOnly.provider(id: BuiltinPluginID.agyQuota)?.tracks.count, 1)
+        XCTAssertEqual(agyOnly.provider(id: BuiltinPluginID.agyQuota)?.status, "AGY CLI 实时读取")
+
+        let reg2 = PluginRegistry()
+        reg2.register(StubQuotaPlugin(id: BuiltinPluginID.codexQuota, name: "Codex") { _ in codexSnap })
+        reg2.register(
+            StubQuotaPlugin(id: BuiltinPluginID.agyQuota, name: "AGY") { _ in
+                throw AgyQuotaError.timeout
+            })
+        let store2 = SessionStore(dataDirectory: dataDir, registry: reg2)
+        let codexOnly = try store2.refreshUsage()
+        XCTAssertEqual(
+            codexOnly.provider(id: BuiltinPluginID.codexQuota)?.tracks.first?.primaryWindow?.usedPercent, 40)
+        XCTAssertEqual(codexOnly.provider(id: BuiltinPluginID.agyQuota)?.tracks.count, 1)
+        XCTAssertTrue(codexOnly.provider(id: BuiltinPluginID.agyQuota)?.status.contains("显示上次读取") == true)
+
+        let reg3 = PluginRegistry()
+        reg3.register(
+            StubQuotaPlugin(id: BuiltinPluginID.codexQuota, name: "Codex") { _ in
+                throw CodexRateLimitsError.timeout
+            })
+        reg3.register(
+            StubQuotaPlugin(id: BuiltinPluginID.agyQuota, name: "AGY") { _ in throw AgyQuotaError.timeout })
+        let store3 = SessionStore(dataDirectory: dataDir, registry: reg3)
+        XCTAssertThrowsError(try store3.refreshUsage())
+
+        let persisted = store3.cachedUsage()
+        XCTAssertEqual(
+            persisted.provider(id: BuiltinPluginID.codexQuota)?.tracks.first?.primaryWindow?.usedPercent, 40)
+        XCTAssertEqual(persisted.provider(id: BuiltinPluginID.agyQuota)?.tracks.count, 1)
     }
 }

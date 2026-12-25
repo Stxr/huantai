@@ -1,3 +1,4 @@
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 
@@ -6,23 +7,35 @@ import XCTest
 final class ResetCreditsTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 2_000_000)
 
+    private func usage(resetCount: Int? = nil, resetCredits: [ResetCreditExpiry]? = nil) -> UsageSummary {
+        UsageSummary(providers: [
+            QuotaProviderSnapshot(
+                pluginID: BuiltinPluginID.codexQuota,
+                name: "Codex",
+                tracks: [
+                    QuotaTrack(
+                        id: "default", name: "Codex",
+                        resetCount: resetCount, resetCredits: resetCredits)
+                ])
+        ])
+    }
+
     func testWarningStartsAtThreeDaysAndUsesEarliestAvailableExpiry() {
         let deadline = now.addingTimeInterval(3 * 86400)
-        var usage = UsageSummary(
-            resetCount: 2,
-            resetCredits: [
-                ResetCreditExpiry(expiresAt: deadline.addingTimeInterval(86400)),
-                ResetCreditExpiry(expiresAt: deadline.addingTimeInterval(1)),
-            ])
-        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(usage, now: now))
-        usage.resetCredits?[1].expiresAt = deadline
-        XCTAssertTrue(ResetCreditsBadge.isExpiringSoon(usage, now: now))
-        usage.resetCredits?[1].expiresAt = now.addingTimeInterval(1)
-        XCTAssertTrue(ResetCreditsBadge.isExpiringSoon(usage, now: now))
+        var credits = [
+            ResetCreditExpiry(expiresAt: deadline.addingTimeInterval(86400)),
+            ResetCreditExpiry(expiresAt: deadline.addingTimeInterval(1)),
+        ]
+        XCTAssertFalse(
+            ResetCreditsBadge.isExpiringSoon(usage(resetCount: 2, resetCredits: credits), now: now))
+        credits[1].expiresAt = deadline
+        XCTAssertTrue(ResetCreditsBadge.isExpiringSoon(usage(resetCount: 2, resetCredits: credits), now: now))
+        credits[1].expiresAt = now.addingTimeInterval(1)
+        XCTAssertTrue(ResetCreditsBadge.isExpiringSoon(usage(resetCount: 2, resetCredits: credits), now: now))
     }
 
     func testExpiredUnknownAndNonExpiringCreditsDoNotWarn() {
-        let usage = UsageSummary(
+        let summary = usage(
             resetCount: 4,
             resetCredits: [
                 ResetCreditExpiry(expiresAt: now),
@@ -30,16 +43,16 @@ final class ResetCreditsTests: XCTestCase {
                 ResetCreditExpiry(),
                 ResetCreditExpiry(expiresAt: now.addingTimeInterval(60), expirationKnown: false),
             ])
-        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(usage, now: now))
-        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(UsageSummary(resetCount: 2), now: now))
+        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(summary, now: now))
+        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(usage(resetCount: 2), now: now))
     }
 
     func testUnavailableCreditsDoNotWarn() {
         let credits = [ResetCreditExpiry(expiresAt: now.addingTimeInterval(60))]
-        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(UsageSummary(resetCredits: credits), now: now))
+        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(usage(resetCredits: credits), now: now))
         XCTAssertFalse(
-            ResetCreditsBadge.isExpiringSoon(UsageSummary(resetCount: 0, resetCredits: credits), now: now))
-        let usage = UsageSummary(resetCount: 1, resetCredits: [ResetCreditExpiry()] + credits)
-        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(usage, now: now))
+            ResetCreditsBadge.isExpiringSoon(usage(resetCount: 0, resetCredits: credits), now: now))
+        let summary = usage(resetCount: 1, resetCredits: [ResetCreditExpiry()] + credits)
+        XCTAssertFalse(ResetCreditsBadge.isExpiringSoon(summary, now: now))
     }
 }

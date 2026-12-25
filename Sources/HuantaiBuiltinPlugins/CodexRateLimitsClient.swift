@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HuantaiCore
 
 /// Short-lived stdio client for the already-authorized Codex CLI. It sends only initialization
 /// and account/rateLimits/read. It never starts login, reads credential files, starts a turn,
@@ -17,7 +18,7 @@ public struct CodexRateLimitsClient: Sendable {
 
     public func fetch(
         executable: URL? = nil, timeout: TimeInterval = 15, includeResetCreditDetails: Bool = true
-    ) throws -> UsageSummary {
+    ) throws -> QuotaProviderSnapshot {
         guard timeout.isFinite, timeout > 0 else { throw CodexRateLimitsError.invalidTimeout }
         let executable = try executable ?? Self.findExecutable(environment: environment)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -80,7 +81,7 @@ public struct CodexRateLimitsClient: Sendable {
         let payload = try receive(
             id: 2, descriptor: descriptor, buffer: &buffer,
             deadline: deadline, process: process)
-        return payload.summary(
+        return payload.quotaSnapshot(
             observedAt: Date(), status: "Codex app-server 实时读取", source: "codex-app-server")
     }
 

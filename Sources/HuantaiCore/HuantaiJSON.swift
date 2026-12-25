@@ -30,10 +30,10 @@ public enum HuantaiJSON {
 }
 
 /// One codec per operation avoids repeatedly constructing formatters for every record.
-final class ISO8601DateCodec {
+public final class ISO8601DateCodec {
     private let fractional = ISO8601DateFormatter()
     private let whole = ISO8601DateFormatter()
-    init() { fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
-    func date(from text: String) -> Date? { fractional.date(from: text) ?? whole.date(from: text) }
-    func string(from date: Date) -> String { fractional.string(from: date) }
+    public init() { fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
+    public func date(from text: String) -> Date? { fractional.date(from: text) ?? whole.date(from: text) }
+    public func string(from date: Date) -> String { fractional.string(from: date) }
 }

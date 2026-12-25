@@ -8,78 +8,42 @@ public struct SessionSearchResult: Sendable {
         self.warnings = warnings
     }
 
-    mutating func merge(_ other: SessionSearchResult) {
+    public mutating func merge(_ other: SessionSearchResult) {
         matchingIDs.formUnion(other.matchingIDs)
         warnings += other.warnings
     }
 }
 
 extension SessionStore {
-    /// Search complete histories on demand. Only matching IDs leave this operation;
-    /// conversation bodies are neither added to index.json nor returned over SSH.
+    /// Search complete histories on demand across all active SessionSourcePlugins (built-in & external).
+    /// Only matching IDs leave this operation; conversation bodies never enter `index.json`.
     public func search(
-        query: String, isCancelled: @escaping () -> Bool = { false },
+        query: String, isCancelled: @escaping @Sendable () -> Bool = { false },
         update: (SessionSearchResult) -> Void = { _ in }
     ) -> SessionSearchResult {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return SessionSearchResult() }
         var result = SessionSearchResult()
         do {
-            let configuration = try configuration()
-            if configuration.codexEnabled {
-                result.merge(searchLocalCodex(query: term, configuration: configuration, isCancelled: isCancelled))
-                update(result)
-            }
-            if configuration.deepSeekHarnessEnabled && !isCancelled() {
-                result.merge(searchLocalHarness(query: term, configuration: configuration, isCancelled: isCancelled))
-                update(result)
-            }
-            for target in configuration.remoteTargets {
+            let pluginConfig = try pluginConfig()
+            let plugins = pluginRegistry.activeSessionSourcePlugins(config: pluginConfig, host: pluginHost)
+            for plugin in plugins {
                 if isCancelled() { return result }
+                let context = makePluginContext(for: plugin.manifest, pluginConfig: pluginConfig)
                 do {
-                    let found = try RemoteCodexReader.search(target, query: term, isCancelled: isCancelled)
+                    let found = try plugin.searchSessions(
+                        query: term, context: context, isCancelled: isCancelled)
                     result.merge(found)
                 } catch {
-                    if !isCancelled() { result.warnings.append("\(target.name) 正文搜索失败：\(error.localizedDescription)") }
+                    if !isCancelled() {
+                        result.warnings.append("\(plugin.manifest.name) 正文搜索失败：\(error.localizedDescription)")
+                    }
                 }
                 update(result)
             }
-        } catch { result.warnings.append(error.localizedDescription) }
-        return result
-    }
-
-    private func searchLocalCodex(
-        query: String, configuration: StoreConfiguration, isCancelled: () -> Bool
-    ) -> SessionSearchResult {
-        var result = SessionSearchResult()
-        do {
-            let files = try localSearchFiles(configuration: configuration)
-            var unreadable = 0
-            for (id, url) in files {
-                if isCancelled() { return result }
-                guard let url else { unreadable += 1; continue }
-                do {
-                    if try SessionMessageSearch.contains(query, in: url, isCancelled: isCancelled) {
-                        result.matchingIDs.insert(id)
-                    }
-                } catch { unreadable += 1 }
-            }
-            if unreadable > 0 { result.warnings.append("本机 \(unreadable) 个会话正文不可读") }
-        } catch { result.warnings.append("本机 Codex 正文搜索失败：\(error.localizedDescription)") }
-        return result
-    }
-
-    private func searchLocalHarness(
-        query: String, configuration: StoreConfiguration, isCancelled: () -> Bool
-    ) -> SessionSearchResult {
-        let root = configuration.deepSeekHarnessHome.map { URL(fileURLWithPath: $0) }
-            ?? deepSeekHarnessDirectory
-        guard FileManager.default.fileExists(atPath: root.appendingPathComponent("sessions").path) else {
-            return SessionSearchResult()
+        } catch {
+            result.warnings.append(error.localizedDescription)
         }
-        do {
-            return try DeepSeekHarnessScanner().search(query: query, home: root, isCancelled: isCancelled)
-        } catch { return SessionSearchResult(warnings: ["DeepSeek Harness 正文搜索失败：\(error.localizedDescription)"]) }
+        return result
     }
-
 }

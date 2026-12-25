@@ -74,18 +74,22 @@ struct PopoverView: View {
                 .padding(.bottom, 8)
             }
             if showingResetCredits {
-                ResetCreditsView(usage: model.snapshot.usage)
-                    .padding(10)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-                    .accessibilityIdentifier("reset-credits-details")
+                ResetCreditsView(
+                    usage: model.snapshot.usage,
+                    preferredProviderID: model.usagePanelProviderID
+                )
+                .padding(10)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
+                .accessibilityIdentifier("reset-credits-details")
             }
             QuotaSummaryView(
                 usage: model.snapshot.usage,
-                creditsLastDay: model.creditsLastDay,
-                selectedTab: model.usagePanelTab,
-                onSelectTab: { model.setUsagePanelTab($0) }
+                balanceLastDay: model.balanceLastDay,
+                selectedProviderID: model.usagePanelProviderID,
+                activeProviderTabs: model.activeQuotaProviderTabs,
+                onSelectProvider: { model.setUsagePanelProviderID($0) }
             )
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
@@ -143,7 +147,9 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.isSearchingSessions)
-            .help(model.isSearchingSessions ? "搜索包含已完成和未完成会话" : "任务状态：\(model.showsCompleted ? "已完成" : "未完成")")
+            .help(
+                model.isSearchingSessions ? "搜索包含已完成和未完成会话" : "任务状态：\(model.showsCompleted ? "已完成" : "未完成")"
+            )
             .accessibilityLabel("筛选未完成或已完成任务")
             Button {
                 model.setFavoritesOnly(!model.favoritesOnly)
@@ -161,13 +167,19 @@ struct PopoverView: View {
                 Image(systemName: "ticket")
                     .foregroundStyle(showingResetCredits ? Color.accentColor : .secondary)
                     .overlay(alignment: .topTrailing) {
-                        ResetCreditsBadge(usage: model.snapshot.usage)
-                            .offset(x: 7, y: -7)
+                        ResetCreditsBadge(
+                            usage: model.snapshot.usage,
+                            preferredProviderID: model.usagePanelProviderID
+                        )
+                        .offset(x: 7, y: -7)
                     }
             }
             .help(showingResetCredits ? "收起重置卡详情" : "展开重置卡详情")
             .accessibilityLabel("重置卡")
-            .accessibilityValue(model.snapshot.usage.resetCount.map { "\($0) 张" } ?? "未连接")
+            .accessibilityValue(
+                model.snapshot.usage.resetCardSummary(preferredProviderID: model.usagePanelProviderID)
+                    .count.map { "\($0) 张" } ?? "未连接"
+            )
             .accessibilityIdentifier("reset-credits-toggle")
             Button {
                 showingRecency.toggle()
@@ -256,8 +268,10 @@ struct PopoverView: View {
                 if model.refreshing {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Circle().fill(!SourceSyncWarningView.affectedSources(in: model.snapshot.sources).isEmpty
-                        ? Color.orange : model.snapshot.sessions.isEmpty ? Color.secondary : Color.green).frame(
+                    Circle().fill(
+                        !SourceSyncWarningView.affectedSources(in: model.snapshot.sources).isEmpty
+                            ? Color.orange : model.snapshot.sessions.isEmpty ? Color.secondary : Color.green
+                    ).frame(
                         width: 5, height: 5)
                 }
                 Text(
@@ -326,6 +340,10 @@ struct SessionRow: View {
                 SessionTokenUsageView(usage: session.tokenUsage)
                 HStack(spacing: 6) {
                     chip(session.source)
+                    if let status = session.statusBadge, !status.isEmpty {
+                        chip(status).lineLimit(1)
+                            .help(session.statusDetail ?? status)
+                    }
                     chip(session.machine)
                     Spacer(minLength: 0)
                     if let date = session.lastAIReplyAt {

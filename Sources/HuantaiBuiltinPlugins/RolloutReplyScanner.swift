@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiCore
 
 /// Extracts visible AI reply timestamps and a bounded plain-text preview (progress and final replies).
 public enum RolloutReplyScanner {

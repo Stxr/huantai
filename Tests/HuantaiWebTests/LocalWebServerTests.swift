@@ -1,24 +1,45 @@
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 
 @testable import HuantaiWeb
 
 final class LocalWebServerTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
+
     func testSharedEnvelopeCarriesDailyReferenceAndSignedOverage() throws {
         let now = Date()
         let reset = now.addingTimeInterval(3 * 86400)
         for used in [0.0, 100] {
-            let window = UsageWindow(usedPercent: used, windowDurationMins: 10080, resetsAt: reset)
+            let provider = QuotaProviderSnapshot(
+                pluginID: "test-plan",
+                name: "Test Plan",
+                tracks: [
+                    QuotaTrack(
+                        id: "default",
+                        name: "Test Plan",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: used,
+                                windowDurationMins: 10080, resetsAt: reset, isPrimary: true)
+                        ])
+                ],
+                observedAt: now,
+                status: "实时读取")
             let value = IndexSnapshot(
-                sessions: [], usage: UsageSummary(weekly: window), sources: [], updatedAt: now)
-            struct Envelope: Decodable { let usageProjection: UsageProjection }
+                sessions: [], usage: UsageSummary(providers: [provider]), sources: [], updatedAt: now)
+            struct Envelope: Decodable { let providerProjections: [String: [String: UsageProjection]] }
             let decoded = try HuantaiJSON.decoder().decode(
                 Envelope.self, from: WebSnapshotEncoder.encode(value, now: now))
-            let today = try XCTUnwrap(decoded.usageProjection.todayReferenceRemainingPercent)
+            let projection = try XCTUnwrap(decoded.providerProjections["test-plan"]?["default"])
+            let today = try XCTUnwrap(projection.todayReferenceRemainingPercent)
             XCTAssertEqual(today < 0, used == 100)
-            XCTAssertNotNil(decoded.usageProjection.todayReferenceEndsAt)
-            XCTAssertNotNil(decoded.usageProjection.todayReferenceTimeZone)
+            XCTAssertNotNil(projection.todayReferenceEndsAt)
+            XCTAssertNotNil(projection.todayReferenceTimeZone)
         }
     }
 
@@ -57,12 +78,12 @@ final class LocalWebServerTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "huantai-web-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SessionStore(
-            dataDirectory: directory.appendingPathComponent("data"),
+        let registry = BuiltinPlugins.makeDefaultRegistry(
             codexDirectory: directory.appendingPathComponent("fixture-codex"),
             botmuxDirectory: directory.appendingPathComponent("fixture-botmux"),
             deepSeekHarnessDirectory: directory.appendingPathComponent("fixture-dsh"),
             orcaDirectory: directory.appendingPathComponent("fixture-orca"))
+        let store = SessionStore(dataDirectory: directory.appendingPathComponent("data"), registry: registry)
         let server = LocalWebServer(store: store, port: UInt16.random(in: 25000...30000))
         try server.start()
         defer { server.stop() }
@@ -82,8 +103,8 @@ final class LocalWebServerTests: XCTestCase {
                 let usage = snapshot["usage"] as? [String: Any]
             {
                 XCTAssertTrue(sessions.isEmpty)
-                XCTAssertEqual(usage["status"] as? String, "未连接用量来源")
-                XCTAssertNotNil(payload["usageProjection"])
+                XCTAssertEqual((usage["providers"] as? [Any])?.count, 0)
+                XCTAssertNotNil(payload["providerProjections"])
             } else {
                 XCTFail("Expected bounded snapshot JSON")
             }

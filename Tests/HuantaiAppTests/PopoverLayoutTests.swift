@@ -1,4 +1,5 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import SwiftUI
 import XCTest
@@ -77,10 +78,22 @@ final class PopoverLayoutTests: XCTestCase {
         }
         controller.view.layoutSubtreeIfNeeded()
         let loadedSize = controller.sizeThatFits(in: proposal)
-        model.snapshot.usage = UsageSummary(
-            weekly: UsageWindow(
-                usedPercent: 80, windowDurationMins: 10080,
-                resetsAt: Date().addingTimeInterval(4 * 86400)), source: "synthetic")
+        model.snapshot.usage = UsageSummary(providers: [
+            QuotaProviderSnapshot(
+                pluginID: BuiltinPluginID.codexQuota,
+                name: "Codex",
+                tracks: [
+                    QuotaTrack(
+                        id: "default", name: "Codex",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: 80,
+                                windowDurationMins: 10080,
+                                resetsAt: Date().addingTimeInterval(4 * 86400), isPrimary: true)
+                        ])
+                ],
+                status: "合成额度", source: "synthetic")
+        ])
         controller.view.layoutSubtreeIfNeeded()
         let dailyUsageSize = controller.sizeThatFits(in: proposal)
         model.notice = String(repeating: "合成提示用于检验长消息不推动弹窗越界。", count: 12)

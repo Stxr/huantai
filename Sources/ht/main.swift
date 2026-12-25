@@ -1,12 +1,14 @@
 import AppKit
 import Darwin
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 
 signal(SIGPIPE, SIG_IGN)
+BuiltinPlugins.installAsDefault()
 
 let help = """
-    换台 ht — 本地只读会话索引
+    换台 ht — 本地只读会话索引与插件化额度管理
 
       ht list [--favorites] [--completed|--include-completed] [--json] [--cached]
       ht query <标题或目录关键词> [--favorites] [--completed|--include-completed] [--json] [--cached]
@@ -19,17 +21,18 @@ let help = """
       ht usage [--json]
       ht usage refresh [--json]
       ht usage import <官方 JSON 快照文件>
+      ht plugin [list|add|rm|on|off|options|test|builtin|preset|dump]
       ht config
-      ht config map <ID> <已支持的 Codex、飞书链接、dsh://open 或 orca://open>
+      ht config map <ID> <已支持的来源链接>
       ht config remote-add <名称> <user@host> [会话根目录] [Botmux 数据目录]
       ht config remote-remove <名称>
       ht config remote-sync
+      ht hook alma
       ht bot help
 
-    收藏、完成状态与索引保存在 HUANTAI_HOME 或 ~/Library/Application Support/huantai。
+    收藏、完成状态、索引与插件配置保存在 HUANTAI_HOME 或 ~/Library/Application Support/huantai。
     默认只展示未完成会话；--completed 查看已完成，--include-completed 查看全部。
-    来源默认全部本机会话；按 AI 最后一条可见回复（含进度）倒序，无回复排末尾。
-    远端通过明确配置的 SSH 主机只读同步；需要免交互登录与 python3。来源链接使用已核验的原生协议。
+    所有外部来源与额度（含公司私有 Token Plan）均通过插件系统管理。
     """
 
 func writeJSON<T: Encodable>(_ value: T) throws {
@@ -37,20 +40,20 @@ func writeJSON<T: Encodable>(_ value: T) throws {
     print(String(decoding: try encoder.encode(value), as: UTF8.self))
 }
 
-private func printCredits(_ usage: UsageSummary) {
-    guard let credits = usage.credits else { return }
-    let balance = "Credits 余额 " + credits.displayValue
-    // An isolated CLI store should not inherit the installed app's personal plan.
+private func printBalance(provider: QuotaProviderSnapshot, track: QuotaTrack) {
+    guard let balance = track.balance else { return }
+    let base = "\(balance.label) \(balance.displayValue)"
     let preferences =
         Bundle.main.bundleIdentifier == "local.huantai.app"
         ? UserDefaults.standard : UserDefaults(suiteName: "local.huantai.app")
     guard ProcessInfo.processInfo.environment["HUANTAI_HOME"] == nil, let preferences,
-        let budget = usage.creditBudget(through: CodexCreditBudget.lastDay(in: preferences))
+        let budget = provider.balanceBudget(
+            trackID: track.id, through: QuotaBalanceBudget.lastDay(in: preferences))
     else {
-        print(balance)
+        print("  " + base)
         return
     }
-    print(balance + " · " + budget.displayText)
+    print("  " + base + " · " + budget.displayText)
 }
 
 func chooseSession(_ id: String, from snapshot: IndexSnapshot) throws -> SessionRecord {
@@ -85,8 +88,18 @@ func run() throws {
         return
     }
     let command = args.removeFirst()
+    if command == "hook", args == ["alma"] {
+        if let data = try? FileHandle.standardInput.readToEnd() {
+            try? SessionStore().receiveAlmaHook(data)
+        }
+        return
+    }
     if command == "bot" {
         try runFeishuBotCLI(args)
+        return
+    }
+    if command == "plugin" {
+        try runPluginCLI(args)
         return
     }
     let json = args.contains("--json")
@@ -169,7 +182,7 @@ func run() throws {
         }
     case "refresh":
         guard args.isEmpty else { throw HuantaiError.invalidConfiguration("用法：ht refresh [--json]") }
-        let snapshot = try store.refreshRemotes()
+        let snapshot = try store.refresh(waitForRemote: true)
         if json {
             try writeJSON(snapshot)
         } else {
@@ -196,7 +209,7 @@ func run() throws {
     case "open":
         guard args.count == 1 else { throw HuantaiError.invalidConfiguration("用法：ht open <ID> [--dry-run]") }
         let session = try chooseSession(args[0], from: store.snapshot())
-        guard let link = session.openURL, let validated = SessionStore.validatedOpenURL(link),
+        guard let link = session.openURL, let validated = store.validatedOpenURL(link),
             let url = URL(string: validated)
         else {
             throw HuantaiError.invalidConfiguration(
@@ -206,18 +219,21 @@ func run() throws {
             print(validated)
             return
         }
-        var finished = false
-        var openingError: Error?
-        SourceOpening.open(url) { error in
-            openingError = error
-            finished = true
+        final class OpenResultBox: @unchecked Sendable {
+            var finished = false
+            var error: Error?
+        }
+        let box = OpenResultBox()
+        store.openSessionURL(url) { error in
+            box.error = error
+            box.finished = true
         }
         let deadline = Date().addingTimeInterval(16)
-        while !finished, Date() < deadline {
+        while !box.finished, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
-        guard finished else { throw HuantaiError.sourceUnavailable("来源应用打开超时。") }
-        if let openingError { throw openingError }
+        guard box.finished else { throw HuantaiError.sourceUnavailable("来源应用打开超时。") }
+        if let openingError = box.error { throw openingError }
         print("已请求打开 \(session.id)")
     case "usage":
         if args.first == "refresh" {
@@ -227,11 +243,14 @@ func run() throws {
             let usage = try store.refreshUsage()
             if json {
                 try writeJSON(usage)
+            } else if usage.providers.isEmpty {
+                print("没有启用的额度插件。")
             } else {
-                print("Codex：\(usage.status)")
-                printCredits(usage)
-                if let agy = usage.agy {
-                    print("AGY：\(agy.status)")
+                for provider in usage.providers {
+                    print("\(provider.name)（\(provider.pluginID)）：\(provider.status)")
+                    for track in provider.tracks {
+                        printBalance(provider: provider, track: track)
+                    }
                 }
             }
         } else if args.first == "import" {
@@ -240,59 +259,48 @@ func run() throws {
             }
             let summary = try store.importUsageSnapshot(
                 from: URL(fileURLWithPath: (args[1] as NSString).expandingTildeInPath))
-            if json { try writeJSON(summary) } else { print("已导入官方格式离线快照；非实时账户连接。") }
+            if json { try writeJSON(summary) } else { print("已导入离线快照；非实时账户连接。") }
         } else {
             guard args.isEmpty else { throw HuantaiError.invalidConfiguration("用法：ht usage [--json]") }
             let usage = store.cachedUsage()
             if json {
                 try writeJSON(usage)
+            } else if usage.providers.isEmpty {
+                print("暂无额度数据，请运行 ht usage refresh。")
             } else {
-                print("Codex：\(usage.status)")
-                printCredits(usage)
-                if let window = usage.weekly {
-                    print(
-                        "周窗口已用 \(String(format: "%.1f", window.usedPercent))%；\(UsageDate.resetText(resetsAt: window.resetsAt))"
-                    )
-                    let projection = UsageProjection.calculate(window: window)
-                    if let budget = projection.referenceBudgetPercent {
-                        print("用户参考节奏 \(String(format: "%.1f", budget))%（不是官方日限额）")
-                    }
-                    if let today = projection.todayReferenceRemainingPercent {
-                        let label = today < 0 ? "今日超出" : "今日参考剩余"
-                        print("\(label) \(String(format: "%.1f", abs(today)))%（未用参考可累计，以全周额度为100%）")
-                    }
-                }
-                print(usage.resetCount.map { "重置卡 \($0) 张" } ?? "重置卡未连接")
-                if let count = usage.resetCount, count > 0 {
-                    let credits = Array((usage.resetCredits ?? []).prefix(count))
-                    for (index, credit) in credits.enumerated() {
-                        print("第\(index + 1)张 · \(UsageDate.creditExpiryText(credit))")
-                    }
-                    if credits.count < count { print("另有 \(count - credits.count) 张，明细暂未返回") }
-                }
-                if let agy = usage.agy {
-                    print("AGY：\(agy.status)")
-                    for group in agy.groups {
+                for provider in usage.providers {
+                    print("\(provider.name)（\(provider.pluginID)）：\(provider.status)")
+                    for track in provider.tracks {
                         var parts: [String] = []
-                        if let weekly = group.weekly {
-                            let remaining = max(0, min(100, 100 - weekly.usedPercent))
-                            let projection = UsageProjection.calculate(window: weekly)
-                            var weeklyText =
-                                "周剩余 \(String(format: "%.1f", remaining))%（\(UsageDate.resetText(resetsAt: weekly.resetsAt))）"
+                        if let primary = track.primaryWindow {
+                            let projection = UsageProjection.calculate(window: primary.usageWindow)
+                            var text =
+                                "\(primary.label)剩余 \(String(format: "%.1f", primary.remainingPercent))%（\(UsageDate.resetText(resetsAt: primary.resetsAt))）"
                             if let today = projection.todayReferenceRemainingPercent {
                                 let label = today < 0 ? "今日超出" : "今日参考剩余"
-                                weeklyText += "，\(label) \(String(format: "%.1f", abs(today)))%"
+                                text += "，\(label) \(String(format: "%.1f", abs(today)))%"
                             }
-                            parts.append(weeklyText)
+                            parts.append(text)
                         }
-                        if let fiveHour = group.fiveHour {
-                            let remaining = max(0, min(100, 100 - fiveHour.usedPercent))
+                        for win in track.secondaryWindows {
                             parts.append(
-                                "5h 剩余 \(String(format: "%.1f", remaining))%（\(UsageDate.shortResetTimeText(resetsAt: fiveHour.resetsAt))）"
+                                "\(win.label) 剩余 \(String(format: "%.1f", win.remainingPercent))%（\(UsageDate.shortResetTimeText(resetsAt: win.resetsAt))）"
                             )
                         }
-                        let details = parts.isEmpty ? "暂无窗口数据" : parts.joined(separator: "；")
-                        print("  \(group.displayName)：\(details)")
+                        print("  \(track.name)：\(parts.isEmpty ? "暂无窗口数据" : parts.joined(separator: "；"))")
+                        printBalance(provider: provider, track: track)
+                        if let count = track.resetCount {
+                            print("  重置卡 \(count) 张")
+                            if count > 0 {
+                                let credits = Array((track.resetCredits ?? []).prefix(count))
+                                for (index, credit) in credits.enumerated() {
+                                    print("    第\(index + 1)张 · \(UsageDate.creditExpiryText(credit))")
+                                }
+                                if credits.count < count {
+                                    print("    另有 \(count - credits.count) 张，明细暂未返回")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -300,11 +308,11 @@ func run() throws {
     case "config":
         if args.isEmpty {
             if json {
-                try writeJSON(store.configuration())
+                try writeJSON(store.pluginDump())
             } else {
                 print("数据目录：\(store.dataDirectory.path)")
-                print("本地只读来源：\(store.codexDirectory.path)")
-                let targets = try store.configuration().remoteTargets
+                print("插件配置：\(store.pluginConfigStore.fileURL.path)")
+                let targets = CodexRemoteSessionPlugin.targets(in: store)
                 if targets.isEmpty { print("远端目标未配置。") }
                 for target in targets { print("\(target.name)：\(target.host) · \(target.sessionRoot)") }
             }
@@ -316,20 +324,20 @@ func run() throws {
             try store.setOpenMapping(id: session.id, url: args[2])
             print("已保存打开映射 \(session.id)")
         } else if args.first == "remote-sync", args.count == 1 {
-            let snapshot = try store.refreshRemotes()
+            let snapshot = try store.refresh(waitForRemote: true)
             if json {
                 try writeJSON(snapshot)
             } else {
                 for source in snapshot.sources { print("\(source.name)：\(source.status)") }
             }
         } else if args.first == "remote-remove", args.count == 2 {
-            let targets = try store.configuration().remoteTargets.filter {
+            let targets = CodexRemoteSessionPlugin.targets(in: store).filter {
                 $0.name == args[1] || $0.id == args[1]
             }
             guard targets.count == 1, let target = targets.first else {
                 throw HuantaiError.invalidConfiguration("远端名称不唯一或不存在，请指定配置 ID。")
             }
-            try store.removeRemoteTarget(id: target.id)
+            try CodexRemoteSessionPlugin.removeTarget(id: target.id, in: store)
             print("已移除远端目标。")
         } else if args.first == "remote-add" {
             guard (3...5).contains(args.count) else {
@@ -340,7 +348,7 @@ func run() throws {
                 id: "ssh-" + args[1], name: args[1], host: args[2],
                 sessionRoot: args.count >= 4 ? args[3] : "~/.codex",
                 botmuxRoot: args.count == 5 ? args[4] : nil)
-            try store.setRemoteTarget(target)
+            try CodexRemoteSessionPlugin.saveTarget(target, in: store)
             print("已保存远端目标；App 将后台同步，可运行 ht config remote-sync 立即同步。")
         } else {
             throw HuantaiError.invalidConfiguration("未知配置命令。使用 ht --help 查看命令。")

@@ -1,3 +1,4 @@
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import SwiftUI
 
@@ -20,7 +21,7 @@ struct RemoteConnectionsView: View {
             Text("独立于本机来源，通过 SSH 只读同步。主机可填写 SSH 配置别名或 user@host；远端需有 python3，并支持免交互登录。")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(model.sourceConfiguration.remoteTargets) { target in
+            ForEach(model.remoteTargets) { target in
                 targetRow(target)
             }
             TextField("名称", text: $name).accessibilityLabel("远端名称")

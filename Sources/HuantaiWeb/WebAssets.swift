@@ -29,26 +29,13 @@ enum WebAssets {
                 <select id="theme" aria-label="外观主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
               </div>
             </header>
-            <section class="usage" aria-label="周额度">
+            <section class="usage" aria-label="额度">
               <div class="usage-heading">
-                <span id="usage-title">周额度</span>
-                <div class="quota-tabs" role="tablist" aria-label="额度来源">
-                  <button type="button" class="quota-tab selected" id="quota-tab-codex" role="tab" aria-selected="true">Codex</button>
-                  <button type="button" class="quota-tab" id="quota-tab-agy" role="tab" aria-selected="false">AGY</button>
-                </div>
-                <div class="quota-values" id="codex-quota-values"><strong id="usage-value">未连接</strong><span id="today-reference" class="muted">今日参考未连接</span></div>
+                <span id="usage-title">额度</span>
+                <div class="quota-tabs" id="quota-tabs" role="tablist" aria-label="额度插件"></div>
                 <span id="usage-source" class="muted"></span>
               </div>
-              <div id="codex-usage-panel">
-                <div id="usage-bar" class="progress unavailable" role="progressbar" aria-label="周剩余百分比" aria-valuemin="0" aria-valuemax="100">
-                  <span id="green-segment" class="segment green"></span><span id="red-segment" class="segment red"></span>
-                  <span id="budget-mark" class="marker budget" hidden></span>
-                </div>
-                <div class="usage-notes"><span id="usage-note" class="muted">等待真实用量来源</span><span id="reset-count">重置时间未连接</span></div>
-                <div id="codex-credits" class="usage-notes" hidden></div>
-                <div id="reset-credits" class="reset-credits" aria-label="额度重置卡"></div>
-              </div>
-              <div id="agy-usage-panel" class="agy-groups" hidden></div>
+              <div id="plugin-usage-panel" class="quota-tracks"></div>
             </section>
             <div id="search-area" class="search-area" hidden><input id="query" type="search" autocomplete="off" placeholder="搜索标题或工作目录" aria-label="搜索标题或工作目录"><button id="clear-search" class="text-button">清除</button></div>
             <details class="web-settings"><summary>筛选与排序设置 <span id="filter-summary" class="muted">全部来源 · 全部设备</span></summary>
@@ -64,8 +51,8 @@ enum WebAssets {
             <div id="error" class="error" role="alert" hidden></div>
             <section id="sessions" class="sessions" aria-label="会话列表" aria-live="polite"></section>
             <div id="empty" class="empty" hidden><span class="empty-symbol" aria-hidden="true">⌘</span><strong id="empty-title"></strong><p id="empty-message"></p></div>
-            <details class="source-details"><summary>来源与账户连接状态</summary>
-              <div class="connection-grid"><section><h2>会话来源</h2><div id="source-status"></div></section><section><h2>账户与用量</h2><dl id="usage-details" class="metadata"></dl></section></div>
+            <details class="source-details"><summary>来源与插件连接状态</summary>
+              <div class="connection-grid"><section><h2>会话来源</h2><div id="source-status"></div></section><section><h2>额度插件</h2><dl id="usage-details" class="metadata"></dl></section></div>
               <p class="privacy-note">仅本机访问。页面使用会话标题、工作目录和回复时间，不展示消息正文。</p>
             </details>
             <footer><span id="ordering-note">全部设备 · 按 AI 最后回复时间排序</span><code>ht</code></footer>
@@ -101,28 +88,23 @@ enum WebAssets {
         .icon-button:disabled { opacity:.4; cursor:wait; }
         select { max-width:128px; border:0; border-left:1px solid var(--line); border-radius:0; background:var(--panel); color:var(--muted); font-size:12px; padding:3px 5px; }
         .usage { padding-bottom:15px; border-bottom:1px solid var(--line); }
-        .usage-heading { display:flex; align-items:center; gap:9px; margin-bottom:8px; font-size:12px; flex-wrap:wrap; }
+        .usage-heading { display:flex; align-items:center; gap:9px; margin-bottom:10px; font-size:12px; flex-wrap:wrap; }
         .usage-heading strong { font-weight:650; font-variant-numeric:tabular-nums; }
         .quota-tabs { display:inline-flex; gap:2px; padding:2px; border-radius:999px; background:var(--chip); }
         .quota-tab { border:0; background:transparent; color:var(--muted); font-size:11px; padding:2px 8px; border-radius:999px; }
         .quota-tab.selected { background:var(--panel); color:var(--text); font-weight:600; }
-        .agy-groups { display:grid; gap:12px; }
-        .agy-group-header { display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12px; }
-        .agy-group-header strong { font-weight:600; }
-        .agy-group-header .agy-weekly-value { margin-left:auto; font-weight:650; font-variant-numeric:tabular-nums; }
-        .quota-values { display:flex; flex-direction:column; gap:2px; align-items:flex-end; }
-        #today-reference { font-size:11px; font-variant-numeric:tabular-nums; }
-        #today-reference.available { color:var(--green); }
-        #today-reference.over { color:var(--red); }
+        .quota-tracks { display:grid; gap:12px; }
+        .track-header { display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:12px; flex-wrap:wrap; }
+        .track-header strong { font-weight:600; }
+        .track-header .track-value { margin-left:auto; font-weight:650; font-variant-numeric:tabular-nums; }
         #usage-source { margin-left:auto; font-size:11px; }
         .progress { height:8px; position:relative; background:var(--chip); border-radius:5px; }
         .segment { position:absolute; height:100%; top:0; max-width:100%; }
         .green { background:var(--green); border-radius:5px; }
         .red { background:var(--red); border-radius:5px; }
         .marker { position:absolute; top:-4px; height:16px; width:0; border-left:2px dashed var(--text); opacity:.75; }
-        .reset-credits { display:grid; gap:4px; margin-top:12px; font-size:12px; color:var(--muted); }
+        .reset-credits { display:grid; gap:4px; margin-top:8px; font-size:11px; color:var(--muted); }
         .usage-notes { margin-top:7px; display:flex; gap:16px; align-items:start; justify-content:space-between; font-size:11px; }
-        #reset-count { white-space:nowrap; font-variant-numeric:tabular-nums; }
         .muted { color:var(--muted); }
         .search-area { margin-top:16px; display:flex; gap:8px; }
         input { flex:1; min-width:0; border:1px solid var(--line); background:var(--hover); color:var(--text); border-radius:9px; padding:9px 12px; }
@@ -177,10 +159,9 @@ enum WebAssets {
         'use strict';
         const $ = id => document.getElementById(id);
         let snapshot = null;
-        let projection = null;
-        let creditGuidance = null;
-        let agyProjections = {};
-        let usageTab = 'codex';
+        let providerProjections = {};
+        let providerBalanceGuidance = {};
+        let selectedProviderID = '';
         let favoritesOnly = true;
         let loading = false;
         const pendingFavorites = new Set();
@@ -237,7 +218,7 @@ enum WebAssets {
           return new Date(stamp).toLocaleDateString('zh-CN');
         }
         function validatedOpenURL(value) {
-          return HuantaiViewModel.validatedOpenURL(value);
+          return HuantaiViewModel.validatedOpenURL(value, snapshot?.allowedOpenSchemes || []);
         }
         function starButton(session) {
           const button = create('button', `icon-button${session.isFavorite ? ' selected' : ''}`);
@@ -262,6 +243,7 @@ enum WebAssets {
             main.appendChild(title);
             const meta = create('div', 'session-meta');
             meta.appendChild(create('span', 'chip', HuantaiViewModel.metadataValue(session,'source')));
+            if (session.statusBadge) meta.appendChild(create('span', 'chip', session.statusBadge));
             meta.appendChild(create('span', 'chip', HuantaiViewModel.metadataValue(session,'machine')));
             meta.appendChild(create('span', 'chip', session.isCompleted ? '已完成' : '未完成'));
             const cwd = create('span', 'cwd', session.cwd || ''); cwd.title = session.cwd || ''; meta.appendChild(cwd); main.appendChild(meta);
@@ -285,132 +267,113 @@ enum WebAssets {
             $('empty-message').textContent = filtered ? '试试其他关键词，或清除来源与设备筛选。' : '可切换任务状态查看已完成记录，或关闭星标筛选查看其他会话。';
           }
         }
-        function renderAgyUsage(usage) {
-          const panel = $('agy-usage-panel');
-          const agy = usage.agy;
-          const groups = Array.isArray(agy?.groups) ? agy.groups : [];
-          if (!groups.length) {
-            const empty = create('div', 'muted', agy?.status || '未连接 AGY 额度，需已登录 agy CLI');
-            panel.replaceChildren(empty);
+        function renderUsage() {
+          const usage = snapshot?.usage || {};
+          const providers = Array.isArray(usage.providers) ? usage.providers : [];
+          const tabs = $('quota-tabs');
+          if (!providers.length) {
+            tabs.replaceChildren();
+            $('usage-title').textContent = '额度';
+            $('usage-source').textContent = '未连接额度插件';
+            $('plugin-usage-panel').replaceChildren(create('div', 'muted', '请在插件管理中启用或添加额度插件。'));
+            $('usage-details').replaceChildren();
+            HuantaiViewModel.usageConnectionRows(usage).forEach(([label,value]) => addMetadata($('usage-details'),label,value));
             return;
           }
-          const fragment = document.createDocumentFragment();
-          groups.forEach(group => {
-            const box = create('div', 'agy-group');
-            const header = create('div', 'agy-group-header');
-            const displayName = group.id === 'gemini' ? 'Gemini' : group.id === 'claude-gpt' ? 'Claude & GPT' : (group.name || group.id);
-            header.appendChild(create('strong', null, displayName));
-            if (group.fiveHour && Number.isFinite(group.fiveHour.usedPercent)) {
-              const rem5h = 100 - clamp(group.fiveHour.usedPercent);
-              const resetStamp = Date.parse(group.fiveHour.resetsAt || '');
-              let resetLabel = '';
-              if (Number.isFinite(resetStamp)) {
-                if (resetStamp <= Date.now()) resetLabel = ' · 等待刷新';
-                else {
-                  const d = new Date(resetStamp), pad = v => String(v).padStart(2, '0');
-                  resetLabel = ` · ${pad(d.getHours())}:${pad(d.getMinutes())} 重置`;
-                }
+          if (!providers.some(p => p.pluginID === selectedProviderID)) {
+            selectedProviderID = providers[0].pluginID;
+          }
+          tabs.replaceChildren(...providers.map(p => {
+            const btn = create('button', `quota-tab${selectedProviderID === p.pluginID ? ' selected' : ''}`, p.name || p.pluginID);
+            btn.type = 'button';
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', String(selectedProviderID === p.pluginID));
+            btn.addEventListener('click', () => {
+              selectedProviderID = p.pluginID;
+              try { localStorage.setItem('huantai-usage-tab', selectedProviderID); } catch {}
+              renderUsage();
+            });
+            return btn;
+          }));
+
+          const active = providers.find(p => p.pluginID === selectedProviderID) || providers[0];
+          $('usage-title').textContent = `${active.name || active.pluginID} 额度`;
+          $('usage-source').textContent = active.status || '未连接';
+          const observed = dateValue(active.observedAt);
+          $('usage-source').title = observed === null ? '' : `额度读取于 ${new Date(observed).toLocaleString('zh-CN')}`;
+
+          const panel = $('plugin-usage-panel');
+          const tracks = Array.isArray(active.tracks) ? active.tracks : [];
+          if (!tracks.length) {
+            panel.replaceChildren(create('div', 'muted', active.status || '等待刷新'));
+          } else {
+            const fragment = document.createDocumentFragment();
+            tracks.forEach(track => {
+              const box = create('div', 'track-box');
+              const header = create('div', 'track-header');
+              header.appendChild(create('strong', null, track.name || track.id));
+              const windows = Array.isArray(track.windows) ? track.windows : [];
+              const primary = windows.find(w => w.isPrimary) || windows.find(w => w.id === 'weekly' || w.windowDurationMins === 10080) || windows[0] || null;
+              windows.filter(w => w !== primary).forEach(w => {
+                if (!Number.isFinite(w.usedPercent)) return;
+                const rem = 100 - clamp(w.usedPercent);
+                header.appendChild(create('span', 'chip', `${w.label || w.id} ${Math.round(rem)}%`));
+              });
+              const connected = primary && Number.isFinite(primary.usedPercent);
+              const remaining = connected ? 100 - clamp(primary.usedPercent) : 0;
+              header.appendChild(create('span', 'track-value', connected ? `剩余 ${percent(remaining)}` : '未连接'));
+              box.appendChild(header);
+
+              const trackProj = providerProjections?.[active.pluginID]?.[track.id] || null;
+              const today = connected ? trackProj?.todayReferenceRemainingPercent : null;
+              const todayKnown = Number.isFinite(today);
+              const belowReference = todayKnown && today < 0;
+              const bar = create('div', `progress${connected ? '' : ' unavailable'}`);
+              const greenSeg = create('span', 'segment green');
+              greenSeg.style.width = `${belowReference ? 0 : remaining}%`;
+              const redSeg = create('span', 'segment red');
+              redSeg.style.left = '0%'; redSeg.style.width = `${belowReference ? remaining : 0}%`;
+              bar.appendChild(greenSeg); bar.appendChild(redSeg);
+              const budget = trackProj?.todayReferenceBudgetPercent;
+              if (connected && Number.isFinite(budget)) {
+                const mark = create('span', 'marker budget');
+                mark.style.left = `${100 - clamp(budget)}%`;
+                bar.appendChild(mark);
               }
-              const pill = create('span', 'chip', `5h ${Math.round(rem5h)}%${resetLabel}`);
-              pill.title = `5 小时窗口剩余 ${percent(rem5h)}，重置：${HuantaiViewModel.fullTimestamp(group.fiveHour.resetsAt)}`;
-              header.appendChild(pill);
-            }
-            const weekly = group.weekly;
-            const connected = weekly && Number.isFinite(weekly.usedPercent);
-            const remaining = connected ? 100 - clamp(weekly.usedPercent) : 0;
-            header.appendChild(create('span', 'agy-weekly-value', connected ? `周剩余 ${percent(remaining)}` : '未连接'));
-            box.appendChild(header);
+              box.appendChild(bar);
 
-            const groupProjection = agyProjections?.[group.id] || null;
-            const today = connected ? groupProjection?.todayReferenceRemainingPercent : null;
-            const todayKnown = Number.isFinite(today);
-            const belowReference = todayKnown && today < 0;
-            const bar = create('div', `progress${connected ? '' : ' unavailable'}`);
-            bar.setAttribute('role', 'progressbar');
-            bar.setAttribute('aria-valuemin', '0');
-            bar.setAttribute('aria-valuemax', '100');
-            if (connected) bar.setAttribute('aria-valuenow', String(remaining));
-            const greenSeg = create('span', 'segment green');
-            greenSeg.style.width = `${belowReference ? 0 : remaining}%`;
-            const redSeg = create('span', 'segment red');
-            redSeg.style.left = '0%'; redSeg.style.width = `${belowReference ? remaining : 0}%`;
-            bar.appendChild(greenSeg); bar.appendChild(redSeg);
-            const budget = groupProjection?.todayReferenceBudgetPercent;
-            if (connected && Number.isFinite(budget)) {
-              const mark = create('span', 'marker budget');
-              mark.style.left = `${100 - clamp(budget)}%`;
-              bar.appendChild(mark);
-            }
-            box.appendChild(bar);
+              const notes = create('div', 'usage-notes');
+              const dailyValue = todayKnown ? (Math.abs(today) > 0 && Math.abs(today) < 0.1 ? '<0.1%' : `${Math.abs(today).toFixed(1)}%`) : null;
+              const refSpan = create('span', todayKnown ? (belowReference ? 'over' : 'available') : 'muted',
+                todayKnown ? `${belowReference ? '今日超出' : '今日参考剩余'} ${dailyValue}` : (active.status || '暂无窗口数据'));
+              if (todayKnown) refSpan.style.color = belowReference ? 'var(--red)' : 'var(--green)';
+              notes.appendChild(refSpan);
+              notes.appendChild(create('span', 'muted', HuantaiViewModel.resetDate(primary?.resetsAt)));
+              box.appendChild(notes);
 
-            const notes = create('div', 'usage-notes');
-            const dailyValue = todayKnown ? (Math.abs(today) > 0 && Math.abs(today) < 0.1 ? '<0.1%' : `${Math.abs(today).toFixed(1)}%`) : null;
-            const refSpan = create('span', todayKnown ? (belowReference ? 'over' : 'available') : 'muted',
-              todayKnown ? `${belowReference ? '今日超出' : '今日参考剩余'} ${dailyValue}` : connected ? '今日参考待更新' : '周窗口未连接');
-            if (todayKnown) refSpan.style.color = belowReference ? 'var(--red)' : 'var(--green)';
-            notes.appendChild(refSpan);
-            notes.appendChild(create('span', 'muted', HuantaiViewModel.resetDate(weekly?.resetsAt)));
-            box.appendChild(notes);
-            fragment.appendChild(box);
-          });
-          panel.replaceChildren(fragment);
-        }
-        function applyUsageTab() {
-          const isAgy = usageTab === 'agy';
-          $('usage-title').textContent = isAgy ? 'AGY 额度' : '周额度';
-          $('quota-tab-codex').classList.toggle('selected', !isAgy);
-          $('quota-tab-codex').setAttribute('aria-selected', String(!isAgy));
-          $('quota-tab-agy').classList.toggle('selected', isAgy);
-          $('quota-tab-agy').setAttribute('aria-selected', String(isAgy));
-          $('codex-quota-values').hidden = isAgy;
-          $('codex-usage-panel').hidden = isAgy;
-          $('agy-usage-panel').hidden = !isAgy;
-          if (snapshot) renderUsage();
-        }
-        function renderUsage() {
-          const usage = snapshot?.usage || {}; const weekly = usage.weekly;
-          const isAgy = usageTab === 'agy';
-          const connected = weekly && Number.isFinite(weekly.usedPercent);
-          const remaining = connected ? 100 - clamp(weekly.usedPercent) : 0;
-          $('usage-value').textContent = connected ? `剩余 ${percent(remaining)}` : '未连接';
-          $('usage-source').textContent = isAgy ? (usage.agy?.status || '未连接 AGY 额度') : (usage.status || '未连接用量来源');
-          $('usage-bar').classList.toggle('unavailable', !connected);
-          if (connected) $('usage-bar').setAttribute('aria-valuenow', String(remaining));
-          else $('usage-bar').removeAttribute('aria-valuenow');
-          const today = connected ? projection?.todayReferenceRemainingPercent : null;
-          const todayKnown = Number.isFinite(today);
-          const belowReference = todayKnown && today < 0;
-          const dailyValue = todayKnown ? (Math.abs(today) > 0 && Math.abs(today) < 0.1 ? '<0.1%' : `${Math.abs(today).toFixed(1)}%`) : null;
-          $('today-reference').textContent = todayKnown ? `${belowReference ? '今日超出' : '今日参考剩余'} ${dailyValue}` : connected ? '今日参考待更新' : '今日参考未连接';
-          $('today-reference').classList.toggle('available', todayKnown && !belowReference);
-          $('today-reference').classList.toggle('over', belowReference);
-          $('today-reference').title = todayKnown ? `从官方周重置时间起，每24小时分配周额度的1/7；本周未用部分结转，新周重新计算。百分比以全周额度为100%。本日截止：${HuantaiViewModel.fullTimestamp(projection.todayReferenceEndsAt)}（${projection.todayReferenceTimeZone || '本机时区'}）` : '需要有效的当前周窗口';
-          const green = belowReference ? 0 : remaining;
-          const red = belowReference ? remaining : 0;
-          $('green-segment').style.width = `${green}%`;
-          $('red-segment').style.left = '0%'; $('red-segment').style.width = `${red}%`;
-          const budget = projection?.todayReferenceBudgetPercent;
-          $('budget-mark').hidden = !connected || !Number.isFinite(budget);
-          if (Number.isFinite(budget)) { $('budget-mark').style.left = `${100 - clamp(budget)}%`; $('budget-mark').title = `用户自定参考剩余 ${percent(100 - clamp(budget))}，非官方日限额`; }
-          const notes = [];
-          if (connected && Number.isFinite(budget)) notes.push(`参考剩余 ${percent(100 - clamp(budget))}（自定节奏）`);
-          if (connected && !notes.length) notes.push(projection?.status || '预算参考暂无数据');
-          if (!connected) notes.push('等待真实周用量来源');
-          $('usage-note').textContent = notes.join(' · ');
-          renderResetDate();
-          const balance = HuantaiViewModel.creditsValue(usage.credits);
-          $('codex-credits').hidden = balance === null;
-          $('codex-credits').textContent = balance === null ? '' : ['Credits 余额 ' + balance, creditGuidance].filter(Boolean).join(' · ');
-          $('reset-credits').replaceChildren(...HuantaiViewModel.resetCreditRows(usage).map(text => create('div',null,text)));
-          renderAgyUsage(usage);
-          const observed = dateValue(isAgy ? usage.agy?.observedAt : usage.observedAt);
-          $('usage-source').title = observed === null ? '' : `${(isAgy ? usage.agy?.source === 'agy-cli' : usage.source === 'codex-app-server') ? '额度读取于' : '快照导入于'} ${new Date(observed).toLocaleString('zh-CN')}`;
+              const bal = HuantaiViewModel.balanceValue(track.balance);
+              if (bal !== null) {
+                const guidance = providerBalanceGuidance?.[active.pluginID]?.[track.id];
+                const balRow = create('div', 'usage-notes');
+                const label = `${track.balance?.label || '余额'} ${bal}`;
+                balRow.appendChild(create('span', null, guidance ? `${label} · ${guidance}` : label));
+                box.appendChild(balRow);
+              }
+
+              const creditRows = HuantaiViewModel.resetCreditRows(track);
+              if (creditRows.length) {
+                const list = create('div', 'reset-credits');
+                creditRows.forEach(t => list.appendChild(create('div', null, t)));
+                box.appendChild(list);
+              }
+
+              fragment.appendChild(box);
+            });
+            panel.replaceChildren(fragment);
+          }
+
           $('usage-details').replaceChildren();
           HuantaiViewModel.usageConnectionRows(usage).forEach(([label,value]) => addMetadata($('usage-details'),label,value));
-        }
-        function renderResetDate() {
-          $('reset-count').textContent = HuantaiViewModel.resetDate(snapshot?.usage?.weekly?.resetsAt);
-          $('reset-count').setAttribute('aria-label', '周额度重置日期');
         }
         function renderSources() {
           const fragment = document.createDocumentFragment();
@@ -428,8 +391,10 @@ enum WebAssets {
             if (!response.ok) throw new Error('无法读取本机索引。请检查换台 App 是否正在运行。');
             const value = await response.json();
             if (!value.snapshot || !Array.isArray(value.snapshot.sessions)) throw new Error('索引格式无效，请重新启动换台。');
-            creditGuidance = value.creditGuidance;
-            snapshot = value.snapshot; projection = value.usageProjection; agyProjections = value.agyProjections || {}; renderFilters(); renderUsage(); renderSessions(); renderSources(); setError('');
+            snapshot = value.snapshot;
+            providerProjections = value.providerProjections || {};
+            providerBalanceGuidance = value.providerBalanceGuidance || {};
+            renderFilters(); renderUsage(); renderSessions(); renderSources(); setError('');
           } catch (error) { setError(error.message || '本机服务暂时不可用。'); }
           finally { loading = false; $('refresh').disabled = false; }
         }
@@ -472,10 +437,7 @@ enum WebAssets {
         $('clear-filters').addEventListener('click', () => { $('source-filter').value = ''; $('machine-filter').value = ''; renderSessions(); });
         try { const value = localStorage.getItem('huantai-sort'); if (['recent','favorite'].includes(value)) $('sort').value = value; } catch {}
         $('sort').addEventListener('change', () => { try { localStorage.setItem('huantai-sort',$('sort').value); } catch {} renderSessions(); });
-        try { const value = localStorage.getItem('huantai-usage-tab'); if (['codex','agy'].includes(value)) usageTab = value; } catch {}
-        $('quota-tab-codex').addEventListener('click', () => { usageTab = 'codex'; try { localStorage.setItem('huantai-usage-tab', 'codex'); } catch {} applyUsageTab(); });
-        $('quota-tab-agy').addEventListener('click', () => { usageTab = 'agy'; try { localStorage.setItem('huantai-usage-tab', 'agy'); } catch {} applyUsageTab(); });
-        applyUsageTab();
+        try { const value = localStorage.getItem('huantai-usage-tab'); if (value) selectedProviderID = value; } catch {}
         $('refresh').addEventListener('click', loadSnapshot);
         function applyTheme(value) { if (value === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = value; }
         try { const value = localStorage.getItem('huantai-theme'); if (['light','dark','system'].includes(value)) $('theme').value = value; } catch {}

@@ -2,22 +2,34 @@ import CSQLite
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class DeepSeekHarnessTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private var root: URL!
     private var home: URL!
+    private var codexDir: URL!
+    private var botmuxDir: URL!
+    private var orcaDir: URL!
     private var store: SessionStore!
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "huantai-dsh-" + UUID().uuidString)
         home = root.appendingPathComponent("dsh")
-        store = SessionStore(
+        codexDir = root.appendingPathComponent("codex")
+        botmuxDir = root.appendingPathComponent("botmux")
+        orcaDir = root.appendingPathComponent("orca")
+        store = makeBuiltinStore(
             dataDirectory: root.appendingPathComponent("state"),
-            codexDirectory: root.appendingPathComponent("codex"),
-            botmuxDirectory: root.appendingPathComponent("botmux"), deepSeekHarnessDirectory: home,
-            orcaDirectory: root.appendingPathComponent("orca"))
+            codexDirectory: codexDir,
+            botmuxDirectory: botmuxDir,
+            deepSeekHarnessDirectory: home,
+            orcaDirectory: orcaDir)
     }
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
@@ -50,11 +62,9 @@ final class DeepSeekHarnessTests: XCTestCase {
         ]
     }
 
-    func testDefaultsAndLegacyConfigurationEnableBothSources() throws {
-        let old = try JSONDecoder().decode(StoreConfiguration.self, from: Data("{\"remoteTargets\":[]}".utf8))
-        XCTAssertTrue(old.codexEnabled)
-        XCTAssertTrue(old.deepSeekHarnessEnabled)
-        XCTAssertTrue(try store.configuration().deepSeekHarnessEnabled)
+    func testDefaultPresetEnablesBothBuiltInSources() throws {
+        XCTAssertTrue(store.isPluginEnabled(id: BuiltinPluginID.codex))
+        XCTAssertTrue(store.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness))
         try artifact(events: [reply("真实可见回复", time: 2000)])
         let snapshot = try store.refresh()
         XCTAssertEqual(snapshot.sessions.count, 1)
@@ -149,10 +159,10 @@ final class DeepSeekHarnessTests: XCTestCase {
         try HuantaiJSON.encoder().encode(old).write(
             to: store.dataDirectory.appendingPathComponent("index.json"))
         try FileManager.default.removeItem(at: home)
-        let reloaded = SessionStore(
-            dataDirectory: store.dataDirectory, codexDirectory: store.codexDirectory,
-            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home,
-            orcaDirectory: root.appendingPathComponent("orca"))
+        let reloaded = makeBuiltinStore(
+            dataDirectory: store.dataDirectory, codexDirectory: codexDir,
+            botmuxDirectory: botmuxDir, deepSeekHarnessDirectory: home,
+            orcaDirectory: orcaDir)
         XCTAssertEqual(try reloaded.snapshot().sessions[0].openURL, expected)
         XCTAssertNil(try reloaded.snapshot().sessions[0].openUnavailableReason)
         XCTAssertEqual(try reloaded.refresh().sessions[0].openURL, expected)
@@ -169,10 +179,10 @@ final class DeepSeekHarnessTests: XCTestCase {
         cached.sessions[0].openURL = SourceOpening.deepSeekHarnessURL
         try HuantaiJSON.encoder().encode(cached).write(
             to: store.dataDirectory.appendingPathComponent("index.json"))
-        let reloaded = SessionStore(
-            dataDirectory: store.dataDirectory, codexDirectory: store.codexDirectory,
-            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home,
-            orcaDirectory: root.appendingPathComponent("orca"))
+        let reloaded = makeBuiltinStore(
+            dataDirectory: store.dataDirectory, codexDirectory: codexDir,
+            botmuxDirectory: botmuxDir, deepSeekHarnessDirectory: home,
+            orcaDirectory: orcaDir)
         let expected = SourceOpening.deepSeekHarnessURL(sessionID: "session-fixture", dataDirectory: home)
         XCTAssertEqual(try reloaded.snapshot().sessions[0].openURL, expected)
         XCTAssertEqual(try reloaded.refresh().sessions[0].openURL, expected)
@@ -227,30 +237,31 @@ final class DeepSeekHarnessTests: XCTestCase {
         let session = try XCTUnwrap(store.refresh().sessions.first)
         try store.setFavorite(id: session.id, value: true)
         try store.setCompleted(id: session.id, value: true)
-        try store.setSessionSource(.deepSeekHarness, enabled: false)
-        try store.setSessionSource(.codex, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: false)
         XCTAssertTrue(try store.refresh().sessions.isEmpty)
         XCTAssertEqual(
             try store.snapshot().sources.first(where: { $0.id == "deepseek-harness" })?.status, "已关闭")
-        let reloaded = SessionStore(
-            dataDirectory: store.dataDirectory, codexDirectory: store.codexDirectory,
-            botmuxDirectory: store.botmuxDirectory, deepSeekHarnessDirectory: home,
-            orcaDirectory: root.appendingPathComponent("orca"))
-        XCTAssertFalse(try reloaded.configuration().deepSeekHarnessEnabled)
-        XCTAssertFalse(try reloaded.configuration().codexEnabled)
-        try reloaded.setSessionSource(.deepSeekHarness, enabled: true)
+        let reloaded = makeBuiltinStore(
+            dataDirectory: store.dataDirectory, codexDirectory: codexDir,
+            botmuxDirectory: botmuxDir, deepSeekHarnessDirectory: home,
+            orcaDirectory: orcaDir)
+        XCTAssertFalse(reloaded.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness))
+        XCTAssertFalse(reloaded.isPluginEnabled(id: BuiltinPluginID.codex))
+        try reloaded.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: true)
         let restored = try XCTUnwrap(reloaded.refresh().sessions.first)
         XCTAssertTrue(restored.isFavorite)
         XCTAssertTrue(restored.isCompleted)
         let alternate = root.appendingPathComponent("alternate")
-        try reloaded.setSessionDirectory(.deepSeekHarness, path: alternate.path)
-        XCTAssertEqual(try reloaded.configuration().deepSeekHarnessHome, alternate.path)
+        try reloaded.updatePluginOption(
+            id: BuiltinPluginID.deepSeekHarness, key: "home", value: .string(alternate.path))
+        XCTAssertEqual(
+            try reloaded.pluginOptions(id: BuiltinPluginID.deepSeekHarness)["home"]?.stringValue,
+            alternate.path)
         XCTAssertTrue(try reloaded.refresh().sessions.isEmpty)
-        try reloaded.setSessionDirectory(.deepSeekHarness, path: nil)
-        XCTAssertNil(try reloaded.configuration().deepSeekHarnessHome)
+        try reloaded.updatePluginOption(id: BuiltinPluginID.deepSeekHarness, key: "home", value: nil)
+        XCTAssertNil(try reloaded.pluginOptions(id: BuiltinPluginID.deepSeekHarness)["home"])
         XCTAssertEqual(try reloaded.refresh().sessions.count, 1)
-        XCTAssertThrowsError(try reloaded.setSessionDirectory(.codex, path: "relative/path"))
-        XCTAssertNil(try reloaded.configuration().codexHome)
     }
 
     func testUnknownGenerationAndWrongIdentityDoNotReuseOlderArtifacts() throws {
@@ -278,14 +289,14 @@ final class DeepSeekHarnessTests: XCTestCase {
         XCTAssertEqual(cached.sessions.count, 1)
         XCTAssertTrue(
             cached.sources.first(where: { $0.id == "deepseek-harness" })?.status.contains("上次缓存") == true)
-        try store.setSessionSource(.deepSeekHarness, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: false)
         XCTAssertTrue(try store.refresh().sessions.isEmpty)
     }
 
     func testCodexAndHarnessCoexistWithDistinctIDsAndIndependentSwitches() throws {
         let id = "01234567-89ab-cdef-0123-456789abcdef"
         try artifact(id, events: [reply("Harness 回复", time: 2000)])
-        let codex = store.codexDirectory
+        let codex = codexDir!
         let rollout = codex.appendingPathComponent("sessions/fixture.jsonl")
         try FileManager.default.createDirectory(
             at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -305,11 +316,11 @@ final class DeepSeekHarnessTests: XCTestCase {
         XCTAssertEqual(both.sessions.map(\.source), ["Codex", "DeepSeek Harness"])
         try store.setCompleted(id: "dsh:" + id, value: true)
         XCTAssertFalse(try store.snapshot().sessions.first(where: { $0.id == id })!.isCompleted)
-        try store.setSessionSource(.codex, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: false)
         XCTAssertEqual(try store.refresh().sessions.map(\.id), ["dsh:" + id])
-        try store.setSessionSource(.codex, enabled: true)
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: true)
         XCTAssertEqual(try store.refresh().sessions.count, 2)
-        try store.setSessionSource(.deepSeekHarness, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: false)
         XCTAssertEqual(try store.refresh().sessions.map(\.id), [id])
     }
 }

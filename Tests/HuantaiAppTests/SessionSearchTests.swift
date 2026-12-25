@@ -1,8 +1,14 @@
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
+
 @testable import HuantaiApp
 
 final class SessionSearchTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     @MainActor
     func testSearchIgnoresDatesAndClearingRestoresSavedRange() throws {
         let suite = "huantai.search." + UUID().uuidString
@@ -12,9 +18,13 @@ final class SessionSearchTests: XCTestCase {
         model.setFavoritesOnly(false)
         model.setSessionRecency(.day)
         model.snapshot.sessions = [
-            SessionRecord(id: "old", title: "needle", cwd: "/", source: "Codex", machine: "local", lastAIReplyAt: .distantPast),
+            SessionRecord(
+                id: "old", title: "needle", cwd: "/", source: "Codex", machine: "local",
+                lastAIReplyAt: .distantPast),
             SessionRecord(id: "missing-date", title: "needle", cwd: "/", source: "Codex", machine: "local"),
-            SessionRecord(id: "recent", title: "other", cwd: "/", source: "Codex", machine: "local", lastAIReplyAt: .now),
+            SessionRecord(
+                id: "recent", title: "other", cwd: "/", source: "Codex", machine: "local", lastAIReplyAt: .now
+            ),
         ]
         XCTAssertEqual(model.visibleSessions.map(\.id), ["recent"])
         model.sessionQuery = "needle"
@@ -37,11 +47,14 @@ final class SessionSearchTests: XCTestCase {
         let home = root.appendingPathComponent("dsh")
         let directory = home.appendingPathComponent("sessions/project/example")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let history = #"{"type":"session","version":0,"id":"example","cwd":"/fixture"}"# + "\n"
+        let history =
+            #"{"type":"session","version":0,"id":"example","cwd":"/fixture"}"# + "\n"
             + #"{"type":"user/message","data":{"content":"正文独有关键词"}}"#
         try Data(history.utf8).write(to: directory.appendingPathComponent("session.jsonl"))
-        let store = SessionStore(dataDirectory: root.appendingPathComponent("index"), deepSeekHarnessDirectory: home)
-        try store.setSessionSource(.codex, enabled: false)
+        let store = SessionStore(
+            dataDirectory: root.appendingPathComponent("index"),
+            registry: BuiltinPlugins.makeDefaultRegistry(deepSeekHarnessDirectory: home))
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: false)
         let model = AppModel(startServices: false, preferences: preferences, store: store)
         model.snapshot = try store.refresh()
         model.setFavoritesOnly(true)
@@ -67,18 +80,20 @@ final class SessionSearchTests: XCTestCase {
         let finished = expectation(description: "latest results")
         let releaseFirst = DispatchSemaphore(value: 0)
         var received: [SessionSearchState] = []
-        let controller = SessionSearchController(search: { query, _, update in
-            if query == "old" {
-                firstStarted.fulfill()
-                _ = releaseFirst.wait(timeout: .now() + 3)
-            }
-            let result = SessionSearchResult(matchingIDs: [query])
-            update(result)
-            return result
-        }, changed: { state in
-            received.append(state)
-            if state.query == "new" && !state.isSearching { finished.fulfill() }
-        })
+        let controller = SessionSearchController(
+            search: { query, _, update in
+                if query == "old" {
+                    firstStarted.fulfill()
+                    _ = releaseFirst.wait(timeout: .now() + 3)
+                }
+                let result = SessionSearchResult(matchingIDs: [query])
+                update(result)
+                return result
+            },
+            changed: { state in
+                received.append(state)
+                if state.query == "new" && !state.isSearching { finished.fulfill() }
+            })
         controller.update(query: "old")
         await fulfillment(of: [firstStarted], timeout: 3)
         controller.update(query: "new")

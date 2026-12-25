@@ -1,4 +1,5 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 

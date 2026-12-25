@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HuantaiCore
 
 /// The target travels only inside Huantai; Orca is activated separately before bridge/CLI navigation.
 struct OrcaOpenTarget: Equatable {

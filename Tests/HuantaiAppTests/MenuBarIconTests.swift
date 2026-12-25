@@ -1,4 +1,5 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 
@@ -13,16 +14,31 @@ final class MenuBarIconTests: XCTestCase {
     private func date(_ day: Int, hour: Int = 0) -> Date {
         calendar.date(from: DateComponents(year: 2026, month: 10, day: day, hour: hour))!
     }
+    private let defaultSelection = QuotaTrackSelection(
+        pluginID: BuiltinPluginID.codexQuota, trackID: "default")
     private func usage(_ used: Double, reset: Date? = nil) -> UsageSummary {
-        UsageSummary(
-            weekly: UsageWindow(
-                usedPercent: used, windowDurationMins: 10080, resetsAt: reset ?? date(8)),
-            status: "合成额度", source: "synthetic")
+        UsageSummary(providers: [
+            QuotaProviderSnapshot(
+                pluginID: BuiltinPluginID.codexQuota,
+                name: "Codex",
+                tracks: [
+                    QuotaTrack(
+                        id: "default", name: "Codex",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: used,
+                                windowDurationMins: 10080, resetsAt: reset ?? date(8), isPrimary: true)
+                        ])
+                ],
+                status: "合成额度", source: "synthetic")
+        ])
     }
     private func state(_ mode: MenuBarIconMode, _ usage: UsageSummary, now: Date? = nil)
         -> MenuBarUsageState
     {
-        .calculate(mode: mode, usage: usage, now: now ?? date(3, hour: 12), calendar: calendar)
+        .calculate(
+            mode: mode, usage: usage, selection: defaultSelection,
+            now: now ?? date(3, hour: 12), calendar: calendar)
     }
 
     func testWeeklyRingUsesRemainingAndDistinguishesExhaustedFromUnknown() throws {
@@ -42,7 +58,7 @@ final class MenuBarIconTests: XCTestCase {
         let budget = allowance * 3
         let half = state(.daily, usage(budget - allowance / 2))
         XCTAssertEqual(try XCTUnwrap(half.fraction), 0.5, accuracy: 0.0001)
-        XCTAssertTrue(half.tooltip.contains("今日参考剩余 7.1% 周额度"))
+        XCTAssertTrue(half.tooltip.contains("今日参考剩余 7.1% 额度"))
         XCTAssertEqual(state(.daily, usage(0)).fraction, 1)
         XCTAssertTrue(state(.daily, usage(0)).tooltip.contains("含结转额度"))
         let zero = state(.daily, usage(budget))
@@ -78,7 +94,7 @@ final class MenuBarIconTests: XCTestCase {
         let fresh = usage(1, reset: date(20, hour: 12))
         let daily = state(.daily, fresh, now: now)
         XCTAssertEqual(try XCTUnwrap(daily.dailyRemainingRatio), 0.93, accuracy: 0.0001)
-        XCTAssertTrue(daily.tooltip.contains("今日参考剩余 13.3% 周额度"))
+        XCTAssertTrue(daily.tooltip.contains("今日参考剩余 13.3% 额度"))
         let weekly = state(.weekly, fresh, now: now)
         XCTAssertEqual(weekly.fraction, 0.99)
         XCTAssertEqual(try XCTUnwrap(weekly.dailyReferenceFraction), 6.0 / 7, accuracy: 0.0001)
@@ -147,10 +163,10 @@ final class MenuBarIconTests: XCTestCase {
             XCTAssertEqual(button.title, "100%")
             model.snapshot.usage = usage(75)
             XCTAssertEqual(button.title, "25%")
-            XCTAssertTrue(button.toolTip?.contains("本周剩余 25.0%") == true)
+            XCTAssertTrue(button.toolTip?.contains("本周期剩余 25.0%") == true)
             XCTAssertEqual(button.image?.size, MenuBarIcon.size)
             model.snapshot.usage = usage(90)
-            XCTAssertTrue(button.toolTip?.contains("本周剩余 10.0%") == true)
+            XCTAssertTrue(button.toolTip?.contains("本周期剩余 10.0%") == true)
             model.snapshot.usage = usage(91)
             XCTAssertEqual(button.title, "")
             XCTAssertEqual(MenuBarIcon.labels(for: state(.weekly, usage(91))).center, "9")
@@ -201,49 +217,77 @@ final class MenuBarIconTests: XCTestCase {
         let suite = "huantai.menu-bar.agy." + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
-        let agyUsage = UsageSummary(
-            weekly: UsageWindow(usedPercent: 80, windowDurationMins: 10080, resetsAt: date(8)),
-            status: "Codex 合成", source: "synthetic",
-            agy: AgyUsageSummary(
-                groups: [
-                    AgyUsageGroup(
-                        id: "gemini", name: "Gemini Models",
-                        weekly: UsageWindow(usedPercent: 25, windowDurationMins: 10080, resetsAt: date(8)),
-                        fiveHour: UsageWindow(
-                            usedPercent: 10, windowDurationMins: 300, resetsAt: date(3, hour: 15))),
-                    AgyUsageGroup(
-                        id: "claude-gpt", name: "Claude and GPT models",
-                        weekly: UsageWindow(usedPercent: 60, windowDurationMins: 10080, resetsAt: date(8)),
-                        fiveHour: UsageWindow(
-                            usedPercent: 30, windowDurationMins: 300, resetsAt: date(3, hour: 14))),
+        let agyUsage = UsageSummary(providers: [
+            QuotaProviderSnapshot(
+                pluginID: BuiltinPluginID.codexQuota,
+                name: "Codex",
+                tracks: [
+                    QuotaTrack(
+                        id: "default", name: "Codex",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: 80,
+                                windowDurationMins: 10080, resetsAt: date(8), isPrimary: true)
+                        ])
                 ],
-                observedAt: date(3, hour: 12), status: "AGY CLI 实时读取", source: "agy-cli"))
+                status: "Codex 合成", source: "synthetic"),
+            QuotaProviderSnapshot(
+                pluginID: BuiltinPluginID.agyQuota,
+                name: "AGY",
+                tracks: [
+                    QuotaTrack(
+                        id: "gemini", name: "Gemini",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: 25,
+                                windowDurationMins: 10080, resetsAt: date(8), isPrimary: true),
+                            QuotaWindow(
+                                id: "5h", label: "5小时", usedPercent: 10,
+                                windowDurationMins: 300, resetsAt: date(3, hour: 15)),
+                        ]),
+                    QuotaTrack(
+                        id: "claude-gpt", name: "Claude & GPT",
+                        windows: [
+                            QuotaWindow(
+                                id: "weekly", label: "周额度", usedPercent: 60,
+                                windowDurationMins: 10080, resetsAt: date(8), isPrimary: true),
+                            QuotaWindow(
+                                id: "5h", label: "5小时", usedPercent: 30,
+                                windowDurationMins: 300, resetsAt: date(3, hour: 14)),
+                        ]),
+                ],
+                observedAt: date(3, hour: 12), status: "AGY CLI 实时读取", source: "agy-cli"),
+        ])
 
+        let geminiSelection = QuotaTrackSelection(pluginID: BuiltinPluginID.agyQuota, trackID: "gemini")
+        let claudeSelection = QuotaTrackSelection(pluginID: BuiltinPluginID.agyQuota, trackID: "claude-gpt")
         let geminiState = MenuBarUsageState.calculate(
-            mode: .weekly, usage: agyUsage, source: .agyGemini, now: date(3, hour: 12), calendar: calendar)
+            mode: .weekly, usage: agyUsage, selection: geminiSelection,
+            now: date(3, hour: 12), calendar: calendar)
         XCTAssertEqual(try XCTUnwrap(geminiState.fraction), 0.75, accuracy: 0.0001)
         XCTAssertTrue(geminiState.tooltip.contains("AGY · Gemini"))
         XCTAssertTrue(geminiState.tooltip.contains("5小时剩余 90.0%"))
 
         let claudeState = MenuBarUsageState.calculate(
-            mode: .weekly, usage: agyUsage, source: .agyClaudeGPT, now: date(3, hour: 12), calendar: calendar)
+            mode: .weekly, usage: agyUsage, selection: claudeSelection,
+            now: date(3, hour: 12), calendar: calendar)
         XCTAssertEqual(try XCTUnwrap(claudeState.fraction), 0.4, accuracy: 0.0001)
         XCTAssertTrue(claudeState.tooltip.contains("AGY · Claude & GPT"))
 
         let model = AppModel(startServices: false, preferences: preferences)
-        XCTAssertEqual(model.menuBarQuotaSource, .codex)
-        XCTAssertEqual(model.usagePanelTab, .codex)
-        XCTAssertNil(model.creditsLastDay)
+        XCTAssertEqual(model.menuBarQuotaSelection, defaultSelection)
+        XCTAssertEqual(model.usagePanelProviderID, BuiltinPluginID.codexQuota)
+        XCTAssertNil(model.balanceLastDay)
         let today = Date()
-        model.setCreditsLastDay(today)
-        model.setMenuBarQuotaSource(.agyGemini)
-        model.setUsagePanelTab(.agy)
+        model.setBalanceLastDay(today)
+        model.setMenuBarQuotaSelection(geminiSelection)
+        model.setUsagePanelProviderID(BuiltinPluginID.agyQuota)
         let reloaded = AppModel(startServices: false, preferences: preferences)
-        XCTAssertEqual(reloaded.menuBarQuotaSource, .agyGemini)
-        XCTAssertEqual(reloaded.usagePanelTab, .agy)
-        XCTAssertEqual(reloaded.creditsLastDay, Calendar.current.startOfDay(for: today))
-        reloaded.setCreditsLastDay(nil)
-        XCTAssertNil(preferences.object(forKey: "codexCreditsLastDay"))
+        XCTAssertEqual(reloaded.menuBarQuotaSelection, geminiSelection)
+        XCTAssertEqual(reloaded.usagePanelProviderID, BuiltinPluginID.agyQuota)
+        XCTAssertEqual(reloaded.balanceLastDay, Calendar.current.startOfDay(for: today))
+        reloaded.setBalanceLastDay(nil)
+        XCTAssertNil(preferences.object(forKey: "quotaBalanceLastDay"))
     }
 
     @MainActor

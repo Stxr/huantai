@@ -23,12 +23,15 @@ final class TextEditingMenuTests: XCTestCase {
         }
         defer { application.mainMenu = previousMenu }
 
-        for (key, code, action) in [("c", UInt16(8), "copy"), ("v", 9, "paste"),
-                                    ("x", 7, "cut"), ("a", 0, "selectAll")] {
-            let event = try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: 0, windowNumber: 0, context: nil,
-                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        for (key, code, action) in [
+            ("c", UInt16(8), "copy"), ("v", 9, "paste"),
+            ("x", 7, "cut"), ("a", 0, "selectAll"),
+        ] {
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: .command,
+                    timestamp: 0, windowNumber: 0, context: nil,
+                    characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
             XCTAssertTrue(menu.performKeyEquivalent(with: event), key)
             XCTAssertEqual(editor.lastAction, action)
         }

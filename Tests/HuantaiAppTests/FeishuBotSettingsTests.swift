@@ -1,4 +1,5 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import HuantaiFeishu
 import SwiftUI
@@ -7,13 +8,20 @@ import XCTest
 @testable import HuantaiApp
 
 final class FeishuBotSettingsTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     @MainActor
     func testSettingsObserveCLIConfigurationAndPersistFiltersAndUnbind() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "huantai-feishu-ui-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SessionStore(
-            dataDirectory: root, codexDirectory: root, botmuxDirectory: root, deepSeekHarnessDirectory: root)
+            dataDirectory: root,
+            registry: BuiltinPlugins.makeDefaultRegistry(
+                codexDirectory: root, botmuxDirectory: root, deepSeekHarnessDirectory: root,
+                orcaDirectory: root))
         let config = FeishuBotConfiguration(dataDirectory: root)
         let manager = FeishuBotManager(store: store, startServices: false)
         XCTAssertNil(manager.binding)

@@ -1,27 +1,54 @@
-import CSQLite
 import Darwin
 import Foundation
 
+public struct PluginTestResult: Codable, Sendable, Equatable {
+    public var pluginID: String
+    public var name: String
+    public var origin: PluginOrigin
+    public var capabilities: [PluginCapability]
+    public var quota: QuotaProviderSnapshot?
+    public var sessionCount: Int?
+    public var sourceStatus: String?
+    public var durationMilliseconds: Double
+
+    public init(
+        pluginID: String,
+        name: String,
+        origin: PluginOrigin,
+        capabilities: [PluginCapability],
+        quota: QuotaProviderSnapshot? = nil,
+        sessionCount: Int? = nil,
+        sourceStatus: String? = nil,
+        durationMilliseconds: Double
+    ) {
+        self.pluginID = pluginID
+        self.name = name
+        self.origin = origin
+        self.capabilities = capabilities
+        self.quota = quota
+        self.sessionCount = sessionCount
+        self.sourceStatus = sourceStatus
+        self.durationMilliseconds = durationMilliseconds
+    }
+}
+
+/// Core session index, quota aggregator, and plugin orchestrator.
+/// Zero hardcoded external product knowledge: every built-in and third-party integration runs
+/// uniformly through `PluginRegistry` and `plugins.json`.
 public final class SessionStore: @unchecked Sendable {
     public let dataDirectory: URL
-    public let codexDirectory: URL
-    public let botmuxDirectory: URL
-    public let deepSeekHarnessDirectory: URL
-    public let orcaDirectory: URL
-    private let deepSeekHarnessScanner = DeepSeekHarnessScanner()
-    private let orcaScanner = OrcaScanner()
-    private let tokenUsageScanner = SessionTokenUsageScanner()
-    var remoteScanner = RemoteCodexScanner()
-    private let botmuxTopics: BotmuxTopics
+    public let pluginRegistry: PluginRegistry
+    public let pluginConfigStore: PluginConfigurationStore
+    public let pluginHost: ExternalPluginHost
     private let mutex = NSLock()
     private let usageMutex = NSLock()
     private let fileManager = FileManager.default
     private var decodedFiles: [String: (stamp: FileStamp, value: Any)] = [:]
-    private var cachedLocalMetadata: (stamp: LocalMetadataStamp, threads: [ThreadMetadata])?
 
     public init(
-        dataDirectory: URL? = nil, codexDirectory: URL? = nil, botmuxDirectory: URL? = nil,
-        deepSeekHarnessDirectory: URL? = nil, orcaDirectory: URL? = nil
+        dataDirectory: URL? = nil,
+        registry: PluginRegistry? = nil,
+        pluginHost: ExternalPluginHost = ExternalPluginHost()
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let configuredHome = ProcessInfo.processInfo.environment["HUANTAI_HOME"].map {
@@ -29,128 +56,420 @@ public final class SessionStore: @unchecked Sendable {
         }
         self.dataDirectory =
             dataDirectory ?? configuredHome
-            ?? home
-            .appendingPathComponent("Library/Application Support/huantai", isDirectory: true)
-        self.codexDirectory =
-            codexDirectory ?? ProcessInfo.processInfo.environment["HUANTAI_CODEX_HOME"].map {
-                URL(fileURLWithPath: $0, isDirectory: true)
-            } ?? home.appendingPathComponent(".codex", isDirectory: true)
-        self.botmuxDirectory =
-            botmuxDirectory ?? ProcessInfo.processInfo.environment["HUANTAI_BOTMUX_HOME"].map {
-                URL(fileURLWithPath: $0, isDirectory: true)
-            } ?? home.appendingPathComponent(".botmux/data/session-stores", isDirectory: true)
-        self.deepSeekHarnessDirectory =
-            deepSeekHarnessDirectory
-            ?? (ProcessInfo.processInfo.environment["HUANTAI_DSH_HOME"]
-            ?? ProcessInfo.processInfo.environment["DSH_HOME"]).map {
-                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
-            } ?? home.appendingPathComponent(".dsh", isDirectory: true)
-        self.orcaDirectory =
-            orcaDirectory
-            ?? ProcessInfo.processInfo.environment["HUANTAI_ORCA_HOME"].map {
-                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
-            } ?? home.appendingPathComponent("Library/Application Support/orca", isDirectory: true)
-        botmuxTopics = BotmuxTopics(directory: self.dataDirectory)
-        remoteScanner = RemoteCodexScanner { [topics = botmuxTopics] target in
-            try RemoteCodexReader.read(target, topics: topics)
+            ?? home.appendingPathComponent("Library/Application Support/huantai", isDirectory: true)
+        self.pluginRegistry = registry ?? PluginRegistry.makeDefault()
+        self.pluginConfigStore = PluginConfigurationStore(dataDirectory: self.dataDirectory)
+        self.pluginHost = pluginHost
+    }
+
+    public func makePluginContext(
+        for manifest: PluginManifest,
+        pluginConfig: PluginConfigFile
+    ) -> PluginContext {
+        PluginContext(
+            dataDirectory: dataDirectory,
+            options: pluginConfig.resolvedOptions(for: manifest),
+            environment: ProcessInfo.processInfo.environment)
+    }
+
+    // MARK: - Plugin Management
+
+    public func pluginConfig() throws -> PluginConfigFile {
+        try pluginConfigStore.load()
+    }
+
+    public func pluginDump() throws -> PluginDumpReport {
+        let config = try pluginConfig()
+        return pluginRegistry.dumpReport(configStore: pluginConfigStore, config: config, host: pluginHost)
+    }
+
+    public func isPluginEnabled(id: String) -> Bool {
+        guard let config = try? pluginConfig() else {
+            return pluginRegistry.builtin(id: id)?.manifest.defaultEnabled(for: .all) ?? false
+        }
+        if let plugin = pluginRegistry.builtin(id: id) {
+            return config.isPluginEnabled(plugin.manifest)
+        }
+        return config.external.first(where: { $0.id == id })?.enabled ?? false
+    }
+
+    public func isExtensionEnabled(id: String) -> Bool {
+        guard let config = try? pluginConfig() else {
+            return pluginRegistry.builtin(id: id)?.manifest.defaultEnabled(for: .all) ?? true
+        }
+        return pluginRegistry.isExtensionEnabled(id: id, config: config)
+    }
+
+    public func pluginOptions(id: String) throws -> [String: JSONValue] {
+        let config = try pluginConfig()
+        if let plugin = pluginRegistry.builtin(id: id) {
+            return config.resolvedOptions(for: plugin.manifest)
+        }
+        if let ext = config.external.first(where: { $0.id == id }) {
+            return config.resolvedOptions(for: ext.manifest)
+        }
+        throw PluginError.pluginNotFound(id)
+    }
+
+    @discardableResult
+    public func setPluginEnabled(id: String, enabled: Bool) throws -> PluginConfigFile {
+        let isBuiltin = pluginRegistry.builtin(id: id) != nil
+        return try pluginConfigStore.mutate { config in
+            if isBuiltin {
+                var entry = config.builtins[id] ?? PluginConfigEntry()
+                entry.enabled = enabled
+                config.builtins[id] = entry
+            } else if let idx = config.external.firstIndex(where: { $0.id == id }) {
+                config.external[idx].enabled = enabled
+            } else {
+                throw PluginError.pluginNotFound(id)
+            }
         }
     }
 
-    /// CLI callers can wait for remote reads without holding the store lock.
-    public func refreshRemotes() throws -> IndexSnapshot {
-        let targets = try configuration().remoteTargets
-        let previous = try snapshot().sessions
-        for target in targets {
-            _ = remoteScanner.scan(
-                target,
-                cached: previous.filter {
-                    $0.id.hasPrefix(RemoteCodexReader.prefix(target))
-                }, wait: true)
+    @discardableResult
+    public func setPluginPreset(_ preset: PluginPreset) throws -> PluginConfigFile {
+        try pluginConfigStore.mutate { config in
+            config.preset = preset
+            for (id, var entry) in config.builtins {
+                entry.enabled = nil
+                if entry.options == nil || entry.options?.isEmpty == true {
+                    config.builtins.removeValue(forKey: id)
+                } else {
+                    config.builtins[id] = entry
+                }
+            }
         }
-        return try refresh()
     }
 
-    /// Fast path triggered by Orca file/hook events: updates only Orca sessions and Codex-in-Orca routing.
-    public func refreshOrcaOnly() throws -> IndexSnapshot {
+    @discardableResult
+    public func setPluginOptions(id: String, options: [String: JSONValue]?) throws -> PluginConfigFile {
+        let isBuiltin = pluginRegistry.builtin(id: id) != nil
+        let updated = try pluginConfigStore.mutate { config in
+            if isBuiltin {
+                var entry = config.builtins[id] ?? PluginConfigEntry()
+                entry.options = options?.isEmpty == true ? nil : options
+                config.builtins[id] = entry
+            } else if let idx = config.external.firstIndex(where: { $0.id == id }) {
+                config.external[idx].options = options ?? [:]
+            } else {
+                throw PluginError.pluginNotFound(id)
+            }
+        }
+        resetPluginCache(id: id, clearPersistedSessions: false)
+        return updated
+    }
+
+    @discardableResult
+    public func updatePluginOption(id: String, key: String, value: JSONValue?) throws -> PluginConfigFile {
+        let isBuiltin = pluginRegistry.builtin(id: id) != nil
+        var changed = false
+        let updated = try pluginConfigStore.mutate { config in
+            if isBuiltin {
+                var entry = config.builtins[id] ?? PluginConfigEntry()
+                var opts = entry.options ?? [:]
+                if opts[key] != value { changed = true }
+                if let value { opts[key] = value } else { opts.removeValue(forKey: key) }
+                entry.options = opts.isEmpty ? nil : opts
+                config.builtins[id] = entry
+            } else if let idx = config.external.firstIndex(where: { $0.id == id }) {
+                if config.external[idx].options[key] != value { changed = true }
+                if let value {
+                    config.external[idx].options[key] = value
+                } else {
+                    config.external[idx].options.removeValue(forKey: key)
+                }
+            } else {
+                throw PluginError.pluginNotFound(id)
+            }
+        }
+        if changed {
+            resetPluginCache(id: id, clearPersistedSessions: key == "home")
+        }
+        return updated
+    }
+
+    public func resetPluginCache(id: String, clearPersistedSessions: Bool = false) {
+        if let sourcePlugin = pluginRegistry.builtin(id: id) as? any SessionSourcePlugin {
+            sourcePlugin.resetCache()
+            if clearPersistedSessions {
+                try? withStoreLock {
+                    if var snapshot = try load(IndexSnapshot.self, name: "index.json") {
+                        snapshot.sessions.removeAll { sourcePlugin.owns(session: $0) }
+                        try save(snapshot, name: "index.json")
+                    }
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func installExternalPlugin(specifier: String) throws -> ExternalPluginRecord {
+        let builtinIDs = Set(pluginRegistry.builtinPlugins.map(\.manifest.id))
+        let installer = ExternalPluginInstaller(dataDirectory: dataDirectory, host: pluginHost)
+        let record = try installer.install(specifier: specifier, reservedIDs: builtinIDs)
+        try pluginConfigStore.mutate { config in
+            if let existing = config.external.firstIndex(where: { $0.id == record.id }) {
+                var preserved = record
+                preserved.options = config.external[existing].options
+                config.external[existing] = preserved
+            } else {
+                config.external.append(record)
+            }
+        }
+        return record
+    }
+
+    public func removeExternalPlugin(id: String) throws {
+        var removed: ExternalPluginRecord?
+        try pluginConfigStore.mutate { config in
+            guard let idx = config.external.firstIndex(where: { $0.id == id }) else {
+                throw PluginError.pluginNotFound(id)
+            }
+            removed = config.external.remove(at: idx)
+        }
+        if let removed {
+            let installer = ExternalPluginInstaller(dataDirectory: dataDirectory, host: pluginHost)
+            try installer.remove(record: removed)
+            try? withStoreLock {
+                if var snapshot = try load(IndexSnapshot.self, name: "index.json") {
+                    snapshot.sessions.removeAll { $0.id.hasPrefix(id + ":") }
+                    snapshot.sources.removeAll { $0.id == "plugin-" + id }
+                    try save(snapshot, name: "index.json")
+                }
+            }
+            try? withUsageLock {
+                if var usage = try loadUsageFile() {
+                    usage.providers.removeAll { $0.pluginID == id }
+                    try saveUsageFile(usage)
+                }
+            }
+        }
+    }
+
+    /// Runs a single plugin (built-in or external) on demand and returns its parsed result for verification.
+    public func testPlugin(id: String) throws -> PluginTestResult {
+        let started = ProcessInfo.processInfo.systemUptime
+        let config = try pluginConfig()
+        guard
+            let plugin = pluginRegistry.allPlugins(config: config, host: pluginHost)
+                .first(where: { $0.manifest.id == id })
+        else {
+            throw PluginError.pluginNotFound(id)
+        }
+        let context = makePluginContext(for: plugin.manifest, pluginConfig: config)
+        var quotaResult: QuotaProviderSnapshot?
+        var sessionCount: Int?
+        var sourceStatus: String?
+        if let quotaPlugin = plugin as? any QuotaProviderPlugin,
+            plugin.manifest.capabilities.contains(.quota)
+        {
+            quotaResult = try quotaPlugin.fetchQuota(context: context)
+        }
+        if let sessionPlugin = plugin as? any SessionSourcePlugin,
+            plugin.manifest.capabilities.contains(.sessionSource)
+        {
+            let scanned = try sessionPlugin.scanSessions(
+                context: context, previousSessions: [], waitForRemote: true)
+            sessionCount = scanned.sessions.count
+            sourceStatus = scanned.sources.map(\.status).joined(separator: "；")
+        }
+        let duration = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        return PluginTestResult(
+            pluginID: plugin.manifest.id,
+            name: plugin.manifest.name,
+            origin: plugin.manifest.origin,
+            capabilities: plugin.manifest.capabilities,
+            quota: quotaResult,
+            sessionCount: sessionCount,
+            sourceStatus: sourceStatus,
+            durationMilliseconds: duration)
+    }
+
+    // MARK: - Session Scanning & Refresh
+
+    public func refresh(waitForRemote: Bool = false) throws -> IndexSnapshot {
+        let started = ProcessInfo.processInfo.systemUptime
+        return try withStoreLock {
+            let preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
+            let config = try pluginConfigStore.load()
+            let previousSnapshot = try? load(IndexSnapshot.self, name: "index.json")
+            let previousSessions = previousSnapshot?.sessions ?? []
+            var sources: [SourceStatus] = []
+            var sessions: [SessionRecord] = []
+            var snapshotDate = Date()
+            var metadataFresh = false
+            var diagnostics = ScanDiagnostics()
+
+            let allSourcePlugins = pluginRegistry.allSessionSourcePlugins(
+                config: config, host: pluginHost)
+
+            for plugin in allSourcePlugins {
+                let enabled = config.isPluginEnabled(plugin.manifest)
+                let context = makePluginContext(for: plugin.manifest, pluginConfig: config)
+                if !enabled {
+                    if plugin.reportsDisabledStatus {
+                        sources.append(
+                            SourceStatus(
+                                id: plugin.manifest.id,
+                                name: plugin.manifest.name,
+                                status: "已关闭"))
+                    }
+                    continue
+                }
+                do {
+                    let result = try plugin.scanSessions(
+                        context: context, previousSessions: previousSessions, waitForRemote: waitForRemote)
+                    sessions.append(contentsOf: result.sessions)
+                    sources.append(contentsOf: result.sources)
+                    if result.metadataFresh { metadataFresh = true }
+                    diagnostics.unchangedFiles += result.diagnostics.unchangedFiles
+                    diagnostics.fullReadFiles += result.diagnostics.fullReadFiles
+                    diagnostics.appendedFiles += result.diagnostics.appendedFiles
+                    diagnostics.bytesRead += result.diagnostics.bytesRead
+                } catch {
+                    let cached = previousSessions.filter { plugin.owns(session: $0) }
+                    sessions.append(contentsOf: cached)
+                    let statusID =
+                        plugin.manifest.origin == .external
+                        ? "plugin-" + plugin.manifest.id : plugin.manifest.id
+                    let statusText =
+                        cached.isEmpty
+                        ? "未连接：\(error.localizedDescription)"
+                        : "暂不可读，显示上次缓存：\(error.localizedDescription)"
+                    sources.append(SourceStatus(id: statusID, name: plugin.manifest.name, status: statusText))
+                }
+            }
+
+            let enrichers = pluginRegistry.activeSessionEnricherPlugins(
+                config: config, host: pluginHost)
+            for enricher in enrichers {
+                let context = makePluginContext(for: enricher.manifest, pluginConfig: config)
+                try? enricher.enrich(
+                    sessions: &sessions,
+                    sources: &sources,
+                    openMappings: preferences.openMappings,
+                    context: context,
+                    validateURL: { raw in
+                        self.validateURL(raw, config: config, enforceContext: true)
+                    })
+            }
+
+            let activeSourcePlugins = pluginRegistry.activeSessionSourcePlugins(
+                config: config, host: pluginHost)
+            for index in sessions.indices {
+                let id = sessions[index].id
+                sessions[index].isFavorite = preferences.favorites.contains(id)
+                sessions[index].isCompleted = preferences.completed.contains(id)
+                if let explicit = preferences.openMappings[id],
+                    let validated = validateURL(explicit, config: config, enforceContext: true)
+                {
+                    sessions[index].openURL = validated
+                    sessions[index].openUnavailableReason = nil
+                    continue
+                }
+                if sessions[index].openURL == nil,
+                    let owner = activeSourcePlugins.first(where: { $0.owns(session: sessions[index]) })
+                {
+                    let ctx = makePluginContext(for: owner.manifest, pluginConfig: config)
+                    let resolved = owner.resolveOpenURL(
+                        for: sessions[index],
+                        explicitMapping: preferences.openMappings[id],
+                        context: ctx)
+                    sessions[index].openURL = resolved.url
+                    sessions[index].openUnavailableReason = resolved.unavailableReason
+                }
+            }
+
+            let usage = cachedUsage()
+            let sortedSessions = sessions.sorted(by: SessionRecord.aiReplyOrder)
+            let schemes = pluginRegistry.allowedOpenSchemes(config: config)
+            let unchanged =
+                previousSnapshot.map {
+                    $0.sessions == sortedSessions && $0.sources == sources && $0.usage == usage
+                        && $0.allowedOpenSchemes == schemes
+                } ?? false
+            if metadataFresh { snapshotDate = Date() }
+            diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            var snapshot = IndexSnapshot(
+                sessions: sortedSessions,
+                usage: usage,
+                sources: sources,
+                updatedAt: unchanged ? previousSnapshot!.updatedAt : snapshotDate,
+                scan: diagnostics,
+                allowedOpenSchemes: schemes)
+            if !unchanged { try save(snapshot, name: "index.json") }
+            snapshot.scan?.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            decodedFiles["index.json"]?.value = snapshot
+            return snapshot
+        }
+    }
+
+    public func refreshPlugin(id: String, fallbackToFull: Bool = false) throws -> IndexSnapshot {
         let started = ProcessInfo.processInfo.systemUptime
         var needsFullRefresh = false
         let updated: IndexSnapshot? = try withStoreLock {
-            let configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            guard configuration.orcaEnabled, var snapshot = try load(IndexSnapshot.self, name: "index.json")
+            let config = try pluginConfigStore.load()
+            let previous = try load(IndexSnapshot.self, name: "index.json")
+            guard
+                let plugin = pluginRegistry.allPlugins(config: config, host: pluginHost)
+                    .first(where: { $0.manifest.id == id })
             else {
+                if fallbackToFull {
+                    needsFullRefresh = true
+                    return nil
+                }
+                return previous
+                    ?? IndexSnapshot(sessions: [], usage: cachedUsage(), sources: [], updatedAt: Date())
+            }
+            let enabled = config.isPluginEnabled(plugin.manifest)
+            if fallbackToFull && (!enabled || previous == nil) {
                 needsFullRefresh = true
                 return nil
             }
+            var snapshot =
+                previous
+                ?? IndexSnapshot(
+                    sessions: [], usage: cachedUsage(), sources: [], updatedAt: Date())
             let previousSessions = snapshot.sessions
             let previousSources = snapshot.sources
             let preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
+            let context = makePluginContext(for: plugin.manifest, pluginConfig: config)
             var diagnostics = ScanDiagnostics()
-            let root = orcaRoot(configuration)
-            let result = try orcaScanner.scan(home: root, diagnostics: &diagnostics)
-            var mergedOrcaIDs = Set<String>()
-            for index in snapshot.sessions.indices
-            where !snapshot.sessions[index].id.hasPrefix("remote:")
-                && !snapshot.sessions[index].id.hasPrefix("orca:")
-                && snapshot.sessions[index].source != "DeepSeek Harness"
-                && snapshot.sessions[index].source != "Botmux"
-            {
-                let id = snapshot.sessions[index].id
-                if let assoc = result.codexAssociations[id] {
-                    snapshot.sessions[index].source = "Orca"
-                    snapshot.sessions[index].openURL =
-                        preferences.openMappings[id]
-                        .flatMap { validatedMapping($0, configuration: configuration) }
-                        ?? assoc.openURL
-                    snapshot.sessions[index].openUnavailableReason = nil
-                    if let replyAt = assoc.lastAIReplyAt,
-                        snapshot.sessions[index].lastAIReplyAt.map({ replyAt > $0 }) ?? true
-                    {
-                        snapshot.sessions[index].lastAIReplyAt = replyAt
-                        if let preview = assoc.lastAIReplyPreview {
-                            snapshot.sessions[index].lastAIReplyPreview = preview
-                        }
+
+            if let sourcePlugin = plugin as? any SessionSourcePlugin {
+                snapshot.sessions.removeAll { sourcePlugin.owns(session: $0) }
+                snapshot.sources.removeAll { $0.id == id || $0.id == "plugin-" + id }
+                if enabled {
+                    let result = try sourcePlugin.scanSessions(
+                        context: context, previousSessions: previousSessions, waitForRemote: false)
+                    diagnostics = result.diagnostics
+                    for var session in result.sessions {
+                        session.isFavorite = preferences.favorites.contains(session.id)
+                        session.isCompleted = preferences.completed.contains(session.id)
+                        let resolved = sourcePlugin.resolveOpenURL(
+                            for: session,
+                            explicitMapping: preferences.openMappings[session.id],
+                            context: context)
+                        session.openURL = resolved.url
+                        session.openUnavailableReason = resolved.unavailableReason
+                        snapshot.sessions.append(session)
                     }
-                    if snapshot.sessions[index].title.hasPrefix("未命名会话"), let title = assoc.title {
-                        snapshot.sessions[index].title = title
-                    }
-                    if snapshot.sessions[index].cwd.isEmpty, let cwd = assoc.cwd {
-                        snapshot.sessions[index].cwd = cwd
-                    }
-                    mergedOrcaIDs.insert("orca:" + assoc.orcaSessionID)
-                } else if snapshot.sessions[index].source == "Orca" {
-                    // Tab was closed in Orca; revert local Codex thread back to Codex routing.
-                    snapshot.sessions[index].source = "Codex"
-                    snapshot.sessions[index].openURL =
-                        preferences.openMappings[id]
-                        .flatMap { validatedMapping($0, configuration: configuration) }
-                        ?? SourceOpening.codexURL(sessionID: id)
-                    snapshot.sessions[index].openUnavailableReason =
-                        snapshot.sessions[index].openURL == nil
-                        ? "尚无已核验的来源链接，可显式配置映射" : nil
+                    snapshot.sources.append(contentsOf: result.sources)
                 }
             }
-            snapshot.sessions.removeAll { $0.id.hasPrefix("orca:") }
-            for var session in result.sessions where !mergedOrcaIDs.contains(session.id) {
-                session.isFavorite = preferences.favorites.contains(session.id)
-                session.isCompleted = preferences.completed.contains(session.id)
-                session.openURL = orcaOpenURL(
-                    for: session, mapping: preferences.openMappings[session.id],
-                    configuration: configuration)
-                session.openUnavailableReason = nil
-                snapshot.sessions.append(session)
+            if let enricher = plugin as? any SessionEnricherPlugin, enabled {
+                try enricher.enrich(
+                    sessions: &snapshot.sessions,
+                    sources: &snapshot.sources,
+                    openMappings: preferences.openMappings,
+                    context: context,
+                    validateURL: { raw in
+                        self.validateURL(raw, config: config, enforceContext: true)
+                    })
             }
             snapshot.sessions.sort(by: SessionRecord.aiReplyOrder)
-            let bridgeSuffix = result.bridgeReady ? " · 桥接已就绪" : " · CLI 回退"
-            let detail =
-                result.unreadable == 0
-                ? "已连接（只读）；\(result.sessions.count) 个会话" + bridgeSuffix
-                : "已读取 \(result.sessions.count) 个会话；\(result.unreadable) 个记录不可读" + bridgeSuffix
-            let status = SourceStatus(id: "orca", name: "本机 Orca", status: detail)
-            if let sourceIndex = snapshot.sources.firstIndex(where: { $0.id == "orca" }) {
-                snapshot.sources[sourceIndex] = status
-            } else {
-                snapshot.sources.append(status)
-            }
+            snapshot.allowedOpenSchemes = pluginRegistry.allowedOpenSchemes(config: config)
             let changed = snapshot.sessions != previousSessions || snapshot.sources != previousSources
             if changed { snapshot.updatedAt = Date() }
             diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
@@ -164,358 +483,74 @@ public final class SessionStore: @unchecked Sendable {
         return try updated ?? refresh()
     }
 
-    public func refresh() throws -> IndexSnapshot {
-        let started = ProcessInfo.processInfo.systemUptime
-        return try withStoreLock {
-            let preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
-            let configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            let cached = try load(ScanCache.self, name: "reply-cache.json") ?? ScanCache()
-            var nextCache = ScanCache()
-            var sources: [SourceStatus] = []
-            var sessions: [SessionRecord] = []
-            var snapshotDate = Date()
-            var metadataFresh = false
-            var diagnostics = ScanDiagnostics()
-            let codexRoot =
-                configuration.codexHome.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? codexDirectory
-            let resolvedCodexRoot = codexRoot.resolvingSymlinksInPath().standardizedFileURL
-            let allowedPrefixes = ["sessions", "archived_sessions"].map {
-                resolvedCodexRoot.appendingPathComponent($0, isDirectory: true).standardizedFileURL.path + "/"
-            }
-            if configuration.codexEnabled {
-                do {
-                    let metadata = try readLocalMetadata(in: codexRoot)
-                    metadataFresh = true
-                    var unavailableRollouts = 0
-                    for thread in metadata {
-                        let allowed = safeRolloutURL(
-                            path: thread.rolloutPath, allowedPrefixes: allowedPrefixes)
-                        var reply: Date?
-                        var preview: String?
-                        if let allowed {
-                            do {
-                                let attributes = try fileManager.attributesOfItem(atPath: allowed.path)
-                                let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-                                let modified =
-                                    (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-                                let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
-                                var readOffset: UInt64
-                                if let old = cached.entries[thread.id], old.path == allowed.path,
-                                    cached.version == ScanCache.currentVersion,
-                                    old.size == size, old.modified == modified, old.fileNumber == fileNumber,
-                                    let offset = old.readOffset
-                                {
-                                    reply = old.lastAIReplyAt
-                                    preview = old.preview
-                                    readOffset = offset
-                                    diagnostics.unchangedFiles += 1
-                                } else {
-                                    let old = cached.entries[thread.id]
-                                    let appendOnly =
-                                        cached.version == ScanCache.currentVersion
-                                        && old?.path == allowed.path
-                                        && fileNumber != nil && old?.fileNumber == fileNumber
-                                        && (old?.size ?? UInt64.max) < size
-                                        && old?.readOffset != nil
-                                        && (old?.readOffset ?? UInt64.max) <= (old?.size ?? 0)
-                                    let result = try RolloutReplyScanner.scan(
-                                        in: allowed, startingAt: appendOnly ? old!.readOffset! : 0,
-                                        previousReply: appendOnly ? old?.lastAIReplyAt : nil,
-                                        previousPreview: appendOnly ? old?.preview : nil, limit: size)
-                                    reply = result.lastAIReplyAt
-                                    preview = result.preview
-                                    readOffset = result.committedOffset
-                                    diagnostics.bytesRead += result.bytesRead
-                                    if appendOnly {
-                                        diagnostics.appendedFiles += 1
-                                    } else {
-                                        diagnostics.fullReadFiles += 1
-                                    }
-                                }
-                                nextCache.entries[thread.id] = ScanEntry(
-                                    path: allowed.path, size: size,
-                                    modified: modified, lastAIReplyAt: reply, preview: preview,
-                                    readOffset: readOffset,
-                                    fileNumber: fileNumber)
-                            } catch { unavailableRollouts += 1 }
-                        } else {
-                            unavailableRollouts += 1
-                        }
-                        let mapping =
-                            preferences.openMappings[thread.id].flatMap {
-                                validatedMapping($0, configuration: configuration)
-                            }
-                            ?? SourceOpening.codexURL(sessionID: thread.id)
-                        sessions.append(
-                            SessionRecord(
-                                id: thread.id,
-                                title: displayTitle(thread.title, id: thread.id),
-                                cwd: cleanMetadata(thread.cwd), source: sourceName(thread.source),
-                                machine: "本机",
-                                lastAIReplyAt: reply, lastAIReplyPreview: preview,
-                                isFavorite: preferences.favorites.contains(thread.id),
-                                openURL: mapping,
-                                openUnavailableReason: mapping == nil ? "尚无已核验的来源链接，可显式配置映射" : nil,
-                                tokenUsage: allowed.flatMap { tokenUsageScanner.scan($0) }))
-                    }
-                    let detail =
-                        unavailableRollouts == 0
-                        ? "已连接（只读）" : "已连接（只读）；\(unavailableRollouts) 个回复记录不可读或不在允许目录"
-                    sources.append(SourceStatus(id: "local", name: "本机 Codex", status: detail))
-                } catch {
-                    if let previous = try load(IndexSnapshot.self, name: "index.json"),
-                        !previous.sessions.isEmpty
-                    {
-                        sessions = previous.sessions.filter {
-                            $0.source != "DeepSeek Harness" && $0.source != "Orca"
-                                && !$0.id.hasPrefix("remote:")
-                        }
-                        snapshotDate = previous.updatedAt
-                        nextCache = cached
-                        sources.append(
-                            SourceStatus(
-                                id: "local", name: "本机 Codex",
-                                status: "索引暂不可读；显示上次缓存（"
-                                    + ISO8601DateFormatter().string(from: previous.updatedAt)
-                                    + "）"))
-                    } else {
-                        sources.append(
-                            SourceStatus(id: "local", name: "本机 Codex", status: "未连接：本地会话索引不存在或不可读"))
-                    }
-                }
-            } else {
-                sources.append(SourceStatus(id: "local", name: "本机 Codex", status: "已关闭"))
-            }
-            let botmux = readBotmuxAssociations()
-            if botmux.databaseCount > 0 {
-                for index in sessions.indices where botmux.sessionIDs.contains(sessions[index].id) {
-                    sessions[index].source = "Botmux"
-                    if let title = botmux.titles[sessions[index].id] { sessions[index].title = title }
-                    sessions[index].openURL =
-                        preferences.openMappings[sessions[index].id]
-                        .flatMap { validatedMapping($0, configuration: configuration) }
-                        ?? botmux.openURLs[sessions[index].id]
-                    if sessions[index].openURL == nil {
-                        sessions[index].openUnavailableReason =
-                            botmux.unavailableReasons[sessions[index].id]
-                            ?? "Botmux 会话尚无已核验的飞书链接，可显式配置映射"
-                    } else {
-                        sessions[index].openUnavailableReason = nil
-                    }
-                }
-                sources.append(
-                    SourceStatus(
-                        id: "botmux", name: "本机 Botmux",
-                        status: "已关联 \(sessions.filter { $0.source == "Botmux" }.count) 个 Codex 会话（只读）"))
-            }
-            if configuration.deepSeekHarnessEnabled {
-                let root =
-                    configuration.deepSeekHarnessHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
-                    ?? deepSeekHarnessDirectory
-                do {
-                    let result = try deepSeekHarnessScanner.scan(home: root, diagnostics: &diagnostics)
-                    sessions.append(contentsOf: result.sessions)
-                    metadataFresh = true
-                    let detail =
-                        result.unreadable == 0
-                        ? "已连接（只读）；\(result.sessions.count) 个会话"
-                        : "已读取 \(result.sessions.count) 个会话；\(result.unreadable) 个记录格式不支持或不可读"
-                    sources.append(
-                        SourceStatus(id: "deepseek-harness", name: "本机 DeepSeek Harness", status: detail))
-                } catch {
-                    let previous =
-                        (try? load(IndexSnapshot.self, name: "index.json"))?.sessions.filter {
-                            $0.source == "DeepSeek Harness"
-                        } ?? []
-                    sessions.append(contentsOf: previous)
-                    let detail = previous.isEmpty ? "未连接：会话目录不存在或不可读" : "会话目录暂不可读；显示上次缓存"
-                    sources.append(
-                        SourceStatus(id: "deepseek-harness", name: "本机 DeepSeek Harness", status: detail))
-                }
-            } else {
-                sources.append(
-                    SourceStatus(id: "deepseek-harness", name: "本机 DeepSeek Harness", status: "已关闭"))
-            }
-            if configuration.orcaEnabled {
-                let root = orcaRoot(configuration)
-                do {
-                    let result = try orcaScanner.scan(home: root, diagnostics: &diagnostics)
-                    var mergedOrcaIDs = Set<String>()
-                    // When a local Codex session is also hosted by Orca, prefer jumping into Orca.
-                    for index in sessions.indices
-                    where !sessions[index].id.hasPrefix("remote:")
-                        && sessions[index].source != "DeepSeek Harness"
-                        && sessions[index].source != "Botmux"
-                    {
-                        guard let assoc = result.codexAssociations[sessions[index].id] else { continue }
-                        sessions[index].source = "Orca"
-                        sessions[index].openURL =
-                            preferences.openMappings[sessions[index].id]
-                            .flatMap { validatedMapping($0, configuration: configuration) }
-                            ?? assoc.openURL
-                        sessions[index].openUnavailableReason = nil
-                        if let replyAt = assoc.lastAIReplyAt,
-                            sessions[index].lastAIReplyAt.map({ replyAt > $0 }) ?? true
-                        {
-                            sessions[index].lastAIReplyAt = replyAt
-                            if let preview = assoc.lastAIReplyPreview {
-                                sessions[index].lastAIReplyPreview = preview
-                            }
-                        }
-                        if sessions[index].title.hasPrefix("未命名会话"), let title = assoc.title {
-                            sessions[index].title = title
-                        }
-                        if sessions[index].cwd.isEmpty, let cwd = assoc.cwd {
-                            sessions[index].cwd = cwd
-                        }
-                        mergedOrcaIDs.insert("orca:" + assoc.orcaSessionID)
-                    }
-                    sessions.append(contentsOf: result.sessions.filter { !mergedOrcaIDs.contains($0.id) })
-                    metadataFresh = true
-                    let bridgeSuffix = result.bridgeReady ? " · 桥接已就绪" : " · CLI 回退"
-                    let detail =
-                        result.unreadable == 0
-                        ? "已连接（只读）；\(result.sessions.count) 个会话" + bridgeSuffix
-                        : "已读取 \(result.sessions.count) 个会话；\(result.unreadable) 个记录不可读" + bridgeSuffix
-                    sources.append(SourceStatus(id: "orca", name: "本机 Orca", status: detail))
-                } catch {
-                    let previous =
-                        (try? load(IndexSnapshot.self, name: "index.json"))?.sessions.filter {
-                            $0.source == "Orca" && $0.id.hasPrefix("orca:")
-                        } ?? []
-                    sessions.append(contentsOf: previous)
-                    let detail = previous.isEmpty ? "未连接：Orca 会话库不存在或不可读" : "Orca 会话库暂不可读；显示上次缓存"
-                    sources.append(SourceStatus(id: "orca", name: "本机 Orca", status: detail))
-                }
-            } else {
-                sources.append(SourceStatus(id: "orca", name: "本机 Orca", status: "已关闭"))
-            }
-            let previousRemoteSessions = (try? load(IndexSnapshot.self, name: "index.json"))?.sessions ?? []
-            for target in configuration.remoteTargets {
-                let result = remoteScanner.scan(
-                    target,
-                    cached: previousRemoteSessions.filter {
-                        $0.id.hasPrefix(RemoteCodexReader.prefix(target))
-                    })
-                sessions.append(
-                    contentsOf: result.sessions.map { session in
-                        var value = session
-                        value.title = displayTitle(value.title, id: value.id)
-                        value.cwd = cleanMetadata(value.cwd)
-                        return value
-                    })
-                sources.append(
-                    SourceStatus(id: "remote-" + target.id, name: target.name, status: result.status))
-            }
-            for index in sessions.indices {
-                sessions[index].isFavorite = preferences.favorites.contains(sessions[index].id)
-                sessions[index].isCompleted = preferences.completed.contains(sessions[index].id)
-                if sessions[index].source == "DeepSeek Harness" {
-                    sessions[index].openURL = deepSeekHarnessOpenURL(
-                        for: sessions[index], mapping: preferences.openMappings[sessions[index].id],
-                        configuration: configuration)
-                    sessions[index].openUnavailableReason = nil
-                } else if sessions[index].source == "Orca" {
-                    sessions[index].openURL = orcaOpenURL(
-                        for: sessions[index], mapping: preferences.openMappings[sessions[index].id],
-                        configuration: configuration)
-                    sessions[index].openUnavailableReason = nil
-                } else if sessions[index].id.hasPrefix("remote:") {
-                    sessions[index].openURL =
-                        preferences.openMappings[sessions[index].id].flatMap {
-                            validatedMapping($0, configuration: configuration)
-                        }
-                        ?? sessions[index].openURL.flatMap {
-                            validatedMapping($0, configuration: configuration)
-                        }
-                    if sessions[index].openURL != nil { sessions[index].openUnavailableReason = nil }
-                } else if sessions[index].source != "Botmux" {
-                    sessions[index].openURL =
-                        preferences.openMappings[sessions[index].id]
-                        .flatMap { validatedMapping($0, configuration: configuration) }
-                        ?? SourceOpening.codexURL(sessionID: sessions[index].id)
-                    sessions[index].openUnavailableReason =
-                        sessions[index].openURL == nil
-                        ? "尚无已核验的来源链接，可显式配置映射" : nil
-                }
-            }
-            let usage = cachedUsage()
-            if nextCache != cached { try save(nextCache, name: "reply-cache.json") }
-            let previousSnapshot = try? load(IndexSnapshot.self, name: "index.json")
-            let sortedSessions = sessions.sorted(by: SessionRecord.aiReplyOrder)
-            let unchanged =
-                previousSnapshot.map {
-                    $0.sessions == sortedSessions && $0.sources == sources && $0.usage == usage
-                } ?? false
-            if metadataFresh { snapshotDate = Date() }
-            diagnostics.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
-            var snapshot = IndexSnapshot(
-                sessions: sortedSessions,
-                usage: usage, sources: sources,
-                updatedAt: unchanged ? previousSnapshot!.updatedAt : snapshotDate,
-                scan: diagnostics)
-            if !unchanged { try save(snapshot, name: "index.json") }
-            // Returned/shared in-process metrics include encoding and persistence as well.
-            snapshot.scan?.durationMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1000
-            decodedFiles["index.json"]?.value = snapshot
-            return snapshot
-        }
-    }
-
     public func snapshot() throws -> IndexSnapshot {
         let existing: IndexSnapshot? = try withStoreLock {
             guard var snapshot = try load(IndexSnapshot.self, name: "index.json") else { return nil }
             let preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
-            let configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
+            let config = try pluginConfigStore.load()
             var needsSanitizedSave = false
+
+            let allSourcePlugins = pluginRegistry.allSessionSourcePlugins(
+                config: config, host: pluginHost)
+
+            // Drop cached sessions from explicitly disabled plugins that don't retain disabled data.
+            for plugin in allSourcePlugins where !config.isPluginEnabled(plugin.manifest) {
+                let before = snapshot.sessions.count
+                snapshot.sessions.removeAll { plugin.owns(session: $0) }
+                if snapshot.sessions.count != before { needsSanitizedSave = true }
+            }
+
             for index in snapshot.sessions.indices {
-                if let target = configuration.remoteTargets.first(where: {
-                    snapshot.sessions[index].id.hasPrefix(RemoteCodexReader.prefix($0))
-                }) {
-                    snapshot.sessions[index] = RemoteCodexReader.applyingBotmuxPreference(
-                        snapshot.sessions[index], target: target)
+                let id = snapshot.sessions[index].id
+                let beforeSession = snapshot.sessions[index]
+                snapshot.sessions[index].isFavorite = preferences.favorites.contains(id)
+                snapshot.sessions[index].isCompleted = preferences.completed.contains(id)
+
+                if let owner = allSourcePlugins.first(where: { $0.owns(session: snapshot.sessions[index]) }) {
+                    let ctx = makePluginContext(for: owner.manifest, pluginConfig: config)
+                    owner.sanitizeCachedSession(&snapshot.sessions[index], context: ctx)
+                    if let explicit = preferences.openMappings[id],
+                        let validated = validateURL(explicit, config: config, enforceContext: true)
+                    {
+                        snapshot.sessions[index].openURL = validated
+                        snapshot.sessions[index].openUnavailableReason = nil
+                    } else {
+                        let resolved = owner.resolveOpenURL(
+                            for: snapshot.sessions[index],
+                            explicitMapping: preferences.openMappings[id],
+                            context: ctx)
+                        snapshot.sessions[index].openURL = resolved.url
+                        if resolved.url != nil {
+                            snapshot.sessions[index].openUnavailableReason = nil
+                        } else if let reason = resolved.unavailableReason {
+                            snapshot.sessions[index].openUnavailableReason = reason
+                        }
+                    }
+                } else if let explicit = preferences.openMappings[id],
+                    let validated = validateURL(explicit, config: config, enforceContext: true)
+                {
+                    snapshot.sessions[index].openURL = validated
+                    snapshot.sessions[index].openUnavailableReason = nil
+                } else if let existingURL = snapshot.sessions[index].openURL {
+                    snapshot.sessions[index].openURL = validateURL(
+                        existingURL, config: config, enforceContext: true)
                 }
-                let title = displayTitle(snapshot.sessions[index].title, id: snapshot.sessions[index].id)
-                let source = sourceName(snapshot.sessions[index].source)
-                if title != snapshot.sessions[index].title || source != snapshot.sessions[index].source {
-                    snapshot.sessions[index].title = title
-                    snapshot.sessions[index].source = source
-                    needsSanitizedSave = true
-                }
-                snapshot.sessions[index].isFavorite = preferences.favorites.contains(
-                    snapshot.sessions[index].id)
-                snapshot.sessions[index].isCompleted = preferences.completed.contains(
-                    snapshot.sessions[index].id)
-                let previousOpenURL = snapshot.sessions[index].openURL
-                if snapshot.sessions[index].source == "DeepSeek Harness" {
-                    snapshot.sessions[index].openURL = deepSeekHarnessOpenURL(
-                        for: snapshot.sessions[index],
-                        mapping: preferences.openMappings[snapshot.sessions[index].id],
-                        configuration: configuration)
-                } else if snapshot.sessions[index].source == "Orca" {
-                    snapshot.sessions[index].openURL = orcaOpenURL(
-                        for: snapshot.sessions[index],
-                        mapping: preferences.openMappings[snapshot.sessions[index].id],
-                        configuration: configuration)
-                } else {
-                    snapshot.sessions[index].openURL =
-                        preferences.openMappings[snapshot.sessions[index].id]
-                        .flatMap { validatedMapping($0, configuration: configuration) }
-                        ?? (snapshot.sessions[index].source == "Botmux"
-                            || snapshot.sessions[index].id.hasPrefix("remote:")
-                            ? snapshot.sessions[index].openURL.flatMap {
-                                validatedMapping($0, configuration: configuration)
-                            }
-                            : SourceOpening.codexURL(sessionID: snapshot.sessions[index].id))
-                }
-                if snapshot.sessions[index].openURL != previousOpenURL { needsSanitizedSave = true }
+
                 if snapshot.sessions[index].openURL != nil {
                     snapshot.sessions[index].openUnavailableReason = nil
                 } else if snapshot.sessions[index].openUnavailableReason == nil {
                     snapshot.sessions[index].openUnavailableReason = "尚无已核验的来源链接，可显式配置映射"
                 }
+
+                if snapshot.sessions[index].title != beforeSession.title
+                    || snapshot.sessions[index].source != beforeSession.source
+                    || snapshot.sessions[index].openURL != beforeSession.openURL
+                {
+                    needsSanitizedSave = true
+                }
             }
             snapshot.usage = cachedUsage()
+            snapshot.allowedOpenSchemes = pluginRegistry.allowedOpenSchemes(config: config)
             if needsSanitizedSave { try save(snapshot, name: "index.json") }
             return snapshot
         }
@@ -529,6 +564,16 @@ public final class SessionStore: @unchecked Sendable {
             query: query, favoritesOnly: favoritesOnly, includeCompleted: includeCompleted)
     }
 
+    public func cachedSnapshot() -> IndexSnapshot? {
+        try? withStoreLock {
+            guard var snapshot = try load(IndexSnapshot.self, name: "index.json") else { return nil }
+            snapshot.usage = try loadUsageFile() ?? snapshot.usage
+            return snapshot
+        }
+    }
+
+    // MARK: - Favorites, Completion, Open Mappings
+
     public func setFavorite(id: String, value: Bool) throws {
         try withStoreLock {
             guard let snapshot = try load(IndexSnapshot.self, name: "index.json"),
@@ -540,7 +585,6 @@ public final class SessionStore: @unchecked Sendable {
         }
     }
 
-    /// Local task state is independent from source archives, favorites and reply timestamps.
     public func setCompleted(id: String, value: Bool) throws {
         try withStoreLock {
             guard let snapshot = try load(IndexSnapshot.self, name: "index.json"),
@@ -552,20 +596,17 @@ public final class SessionStore: @unchecked Sendable {
         }
     }
 
-    /// Caller must supply an explicitly verified link; this never guesses URLs from session IDs.
     public func setOpenMapping(id: String, url: String) throws {
-        guard let validated = Self.validatedOpenURL(url) else { throw HuantaiError.invalidOpenURL }
+        let config = try pluginConfig()
+        guard let structurallyValid = validateURL(url, config: config, enforceContext: false) else {
+            throw HuantaiError.invalidOpenURL
+        }
         try withStoreLock {
             guard let snapshot = try load(IndexSnapshot.self, name: "index.json"),
                 snapshot.sessions.contains(where: { $0.id == id })
             else { throw HuantaiError.sessionNotFound }
-            let configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            guard validatedMapping(validated, configuration: configuration) != nil else {
-                let message =
-                    validated.lowercased().hasPrefix("orca://")
-                    ? "Orca 会话链接的数据目录必须匹配来源设置。"
-                    : "DeepSeek Harness 会话链接的数据目录必须匹配来源设置。"
-                throw HuantaiError.invalidConfiguration(message)
+            guard let validated = validateURL(structurallyValid, config: config, enforceContext: true) else {
+                throw HuantaiError.invalidConfiguration("会话链接的数据目录必须匹配对应插件的来源设置。")
             }
             var preferences = try load(Preferences.self, name: "preferences.json") ?? Preferences()
             preferences.openMappings[id] = validated
@@ -573,324 +614,160 @@ public final class SessionStore: @unchecked Sendable {
         }
     }
 
-    public func configuration() throws -> StoreConfiguration {
-        try withStoreLock { try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration() }
-    }
-
-    public func setSessionSource(_ source: SessionSource, enabled: Bool) throws {
-        try withStoreLock {
-            var configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            switch source {
-            case .codex: configuration.codexEnabled = enabled
-            case .deepSeekHarness: configuration.deepSeekHarnessEnabled = enabled
-            case .orca: configuration.orcaEnabled = enabled
-            }
-            try save(configuration, name: "config.json")
-        }
-    }
-
-    public func setSessionDirectory(_ source: SessionSource, path: String?) throws {
-        let expanded = path.map {
-            ($0.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        }
-        if let expanded,
-            !expanded.hasPrefix("/")
-                || expanded.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-        {
-            throw HuantaiError.invalidConfiguration("请选择绝对目录路径。")
-        }
-        try withStoreLock {
-            var configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            let previousPath: String?
-            switch source {
-            case .codex:
-                previousPath = configuration.codexHome
-                configuration.codexHome = expanded
-            case .deepSeekHarness:
-                previousPath = configuration.deepSeekHarnessHome
-                configuration.deepSeekHarnessHome = expanded
-            case .orca:
-                previousPath = configuration.orcaHome
-                configuration.orcaHome = expanded
-            }
-            if previousPath != expanded {
-                // Cached rows belong to their source root; a new directory must not inherit them on failure.
-                if var snapshot = try load(IndexSnapshot.self, name: "index.json") {
-                    snapshot.sessions.removeAll { session in
-                        switch source {
-                        case .deepSeekHarness:
-                            return session.source == "DeepSeek Harness"
-                        case .orca:
-                            return session.source == "Orca" && session.id.hasPrefix("orca:")
-                        case .codex:
-                            return session.source != "DeepSeek Harness" && !session.id.hasPrefix("orca:")
-                                && !session.id.hasPrefix("remote:")
-                        }
-                    }
-                    try save(snapshot, name: "index.json")
-                }
-                if source == .deepSeekHarness { deepSeekHarnessScanner.reset() }
-                if source == .orca { orcaScanner.reset() }
-            }
-            try save(configuration, name: "config.json")
-        }
-    }
-
-    public func setRemoteTarget(_ target: RemoteTarget) throws {
-        try RemoteCodexReader.validate(target)
-        try withStoreLock {
-            var configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            let replaced = configuration.remoteTargets.filter { $0.id == target.id }
-            configuration.remoteTargets.removeAll {
-                $0.id == target.id || RemoteCodexReader.prefix($0) == RemoteCodexReader.prefix(target)
-            }
-            configuration.remoteTargets.append(target)
-            try save(configuration, name: "config.json")
-            try removeCachedRemotes(
-                replaced.filter {
-                    RemoteCodexReader.prefix($0) != RemoteCodexReader.prefix(target)
-                })
-        }
-    }
-
-    public func removeRemoteTarget(id: String) throws {
-        try withStoreLock {
-            var configuration = try load(StoreConfiguration.self, name: "config.json") ?? StoreConfiguration()
-            let removed = configuration.remoteTargets.filter { $0.id == id }
-            configuration.remoteTargets.removeAll { $0.id == id }
-            try save(configuration, name: "config.json")
-            try removeCachedRemotes(removed)
-        }
-    }
-
-    private func removeCachedRemotes(_ targets: [RemoteTarget]) throws {
-        guard !targets.isEmpty, var snapshot = try load(IndexSnapshot.self, name: "index.json") else {
-            return
-        }
-        snapshot.sessions.removeAll { session in
-            targets.contains { session.id.hasPrefix(RemoteCodexReader.prefix($0)) }
-        }
-        snapshot.sources.removeAll { source in targets.contains { source.id == "remote-" + $0.id } }
-        try save(snapshot, name: "index.json")
-    }
-
-    /// Returns the last persisted index snapshot without triggering a synchronous full scan.
-    public func cachedSnapshot() -> IndexSnapshot? {
-        try? withStoreLock {
-            guard var snapshot = try load(IndexSnapshot.self, name: "index.json") else { return nil }
-            snapshot.usage = try loadUsageFile() ?? snapshot.usage
-            return snapshot
-        }
-    }
+    // MARK: - Quota / Usage (100% Plugin-Driven)
 
     public func cachedUsage() -> UsageSummary {
         (try? withUsageLock { try loadUsageFile() }) ?? UsageSummary()
     }
 
     @discardableResult
-    public func importUsageSnapshot(from url: URL) throws -> UsageSummary {
+    public func importUsageSnapshot(from url: URL, pluginID: String? = nil) throws -> UsageSummary {
         let size = try fileManager.attributesOfItem(atPath: url.path)[.size] as? NSNumber
         guard let size, size.intValue <= 2 * 1024 * 1024 else { throw HuantaiError.invalidUsageSnapshot }
-        var summary = try UsageSnapshotImporter.decode(Data(contentsOf: url))
-        try withUsageLock {
-            let previous = try loadUsageFile()
-            summary.agy = previous?.agy
-            try saveUsageFile(summary)
+        let data = try Data(contentsOf: url)
+        let config = try pluginConfig()
+        let quotaPlugins = pluginRegistry.activeQuotaPlugins(config: config, host: pluginHost)
+        let candidates =
+            pluginID.map { id in quotaPlugins.filter { $0.manifest.id == id } } ?? quotaPlugins
+        var imported: QuotaProviderSnapshot?
+        for plugin in candidates {
+            if let snap = try? plugin.importOfflineSnapshot(from: data, importedAt: Date()) {
+                imported = snap
+                break
+            }
         }
-        return summary
+        guard let snapshot = imported else { throw HuantaiError.invalidUsageSnapshot }
+        return try withUsageLock {
+            var usage = try loadUsageFile() ?? UsageSummary()
+            if let idx = usage.providers.firstIndex(where: { $0.pluginID == snapshot.pluginID }) {
+                usage.providers[idx] = snapshot
+            } else {
+                usage.providers.insert(snapshot, at: 0)
+            }
+            try saveUsageFile(usage)
+            return usage
+        }
     }
 
+    /// Refreshes all active `QuotaProviderPlugin`s (built-in & external JS/TS Token Plans) in parallel.
     @discardableResult
     public func refreshUsage() throws -> UsageSummary {
-        try refreshUsage(
-            fetchCodex: { try CodexRateLimitsClient().fetch() },
-            fetchAgy: { try AgyQuotaClient().fetch() })
-    }
+        let config = try pluginConfig()
+        let quotaPlugins = pluginRegistry.activeQuotaPlugins(config: config, host: pluginHost)
 
-    @discardableResult
-    public func refreshUsage(
-        fetchCodex: @escaping @Sendable () throws -> UsageSummary,
-        fetchAgy: @escaping @Sendable () throws -> AgyUsageSummary
-    ) throws -> UsageSummary {
         let group = DispatchGroup()
-        let resultLock = NSLock()
-        var codexResult: Result<UsageSummary, Error> = .failure(CodexRateLimitsError.invalidResponse)
-        var agyResult: Result<AgyUsageSummary, Error> = .failure(AgyQuotaError.invalidResponse)
+        let lock = NSLock()
+        var results: [String: Result<QuotaProviderSnapshot, Error>] = [:]
 
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            let outcome = Result { try fetchCodex() }
-            resultLock.lock()
-            codexResult = outcome
-            resultLock.unlock()
-            group.leave()
+        for plugin in quotaPlugins {
+            let context = makePluginContext(for: plugin.manifest, pluginConfig: config)
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                let outcome = Result { try plugin.fetchQuota(context: context) }
+                lock.lock()
+                results[plugin.manifest.id] = outcome
+                lock.unlock()
+                group.leave()
+            }
         }
-
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            let outcome = Result { try fetchAgy() }
-            resultLock.lock()
-            agyResult = outcome
-            resultLock.unlock()
-            group.leave()
-        }
-
         group.wait()
 
         return try withUsageLock {
             let previous = try loadUsageFile() ?? UsageSummary()
-            var merged: UsageSummary
-            var codexError: Error?
-            switch codexResult {
-            case .success(let summary):
-                merged = summary
-                merged.recordCreditsOpening(from: previous)
-            case .failure(let error):
-                codexError = error
-                merged = previous
-                if previous.credits != nil { merged.creditsRefreshFailed = true }
-                merged.status =
-                    previous.observedAt == nil
-                    ? "额度读取失败：" + error.localizedDescription
-                    : "额度刷新失败，显示上次读取：" + error.localizedDescription
+            var nextProviders: [QuotaProviderSnapshot] = []
+            var firstError: Error?
+            var succeededCount = 0
+
+            for plugin in quotaPlugins {
+                let id = plugin.manifest.id
+                let prior = previous.provider(id: id)
+                switch results[id] {
+                case .success(var snap):
+                    snap.recordOpeningBalances(from: prior)
+                    nextProviders.append(snap)
+                    succeededCount += 1
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                    var fallback =
+                        prior
+                        ?? QuotaProviderSnapshot(
+                            pluginID: id, name: plugin.manifest.name, tracks: [],
+                            observedAt: nil, status: "", source: nil)
+                    fallback.refreshFailed = true
+                    fallback.status =
+                        fallback.observedAt == nil
+                        ? "\(plugin.manifest.name) 额度读取失败：" + error.localizedDescription
+                        : "\(plugin.manifest.name) 额度刷新失败，显示上次读取：" + error.localizedDescription
+                    nextProviders.append(fallback)
+                case .none:
+                    break
+                }
             }
 
-            var agyError: Error?
-            switch agyResult {
-            case .success(let agySummary):
-                merged.agy = agySummary
-            case .failure(let error):
-                agyError = error
-                var fallback = previous.agy ?? AgyUsageSummary()
-                fallback.status =
-                    fallback.observedAt == nil
-                    ? "AGY 额度读取失败：" + error.localizedDescription
-                    : "AGY 额度刷新失败，显示上次读取：" + error.localizedDescription
-                merged.agy = fallback
-            }
-
+            let merged = UsageSummary(providers: nextProviders)
             try saveUsageFile(merged)
-            if let codexError, agyError != nil {
-                throw codexError
+
+            if !quotaPlugins.isEmpty && succeededCount == 0, let firstError {
+                throw firstError
             }
             return merged
         }
     }
 
+    // MARK: - Open URL Validation & Opening
+
     public static func validatedOpenURL(_ string: String) -> String? {
-        guard string.count <= 4096,
-            !string.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-            let components = URLComponents(string: string), components.user == nil,
-            components.password == nil, components.port == nil,
-            let scheme = components.scheme?.lowercased(), let url = components.url
-        else { return nil }
-        if scheme == "dsh", components.host?.lowercased() == "open",
-            ["", "/"].contains(components.path), components.fragment == nil
-        {
-            if components.query == nil { return SourceOpening.deepSeekHarnessURL }
-            return DeepSeekHarnessOpenTarget(url: url)?.urlString
-        }
-        if scheme == "orca", components.host?.lowercased() == "open",
-            ["", "/"].contains(components.path), components.fragment == nil
-        {
-            if components.query == nil { return SourceOpening.orcaURL }
-            return OrcaOpenTarget(url: url)?.urlString
-        }
-        if scheme == "codex", components.host == "threads",
-            components.fragment == nil,
-            SourceOpening.codexURL(sessionID: String(components.path.dropFirst())) != nil
-        {
-            if let items = components.queryItems {
-                guard items.count == 1, items[0].name == "hostId",
-                    let hostID = items[0].value,
-                    hostID.hasPrefix("remote-ssh-discovered:"),
-                    let remoteHost = String(hostID.dropFirst("remote-ssh-discovered:".count))
-                        .removingPercentEncoding,
-                    SourceOpening.codexURL(
-                        sessionID: String(components.path.dropFirst()),
-                        remoteHost: remoteHost) != nil
-                else { return nil }
+        PluginRegistry.makeDefault().validateOpenURL(string, config: PluginConfigFile(), context: nil)
+    }
+
+    public func validatedOpenURL(_ string: String, enforceContext: Bool = false) -> String? {
+        let config = (try? pluginConfigStore.load()) ?? PluginConfigFile()
+        return validateURL(string, config: config, enforceContext: enforceContext)
+    }
+
+    private func validateURL(
+        _ string: String, config: PluginConfigFile, enforceContext: Bool
+    ) -> String? {
+        for plugin in pluginRegistry.allPlugins(config: config, host: pluginHost) {
+            let ctx = enforceContext ? makePluginContext(for: plugin.manifest, pluginConfig: config) : nil
+            if let source = plugin as? any SessionSourcePlugin,
+                let valid = source.validateOpenURL(string, context: ctx)
+            {
+                return valid
             }
-            return url.absoluteString
+            if let enricher = plugin as? any SessionEnricherPlugin,
+                let valid = enricher.validateOpenURL(string, context: ctx)
+            {
+                return valid
+            }
         }
-        guard ["https", "lark", "x-feishu"].contains(scheme),
-            components.host?.lowercased() == "applink.feishu.cn",
-            components.fragment == nil, let items = components.queryItems
-        else { return nil }
-        if components.path == "/client/chat/open",
-            items.count == 1, items[0].name == "openChatId"
-        {
-            return SourceOpening.feishuChatURL(chatID: items[0].value ?? "")
+        return nil
+    }
+
+    public func openSessionURL(_ url: URL, completion: @escaping @Sendable (Error?) -> Void) {
+        let config = (try? pluginConfigStore.load()) ?? PluginConfigFile()
+        let scheme = url.scheme?.lowercased() ?? ""
+        for plugin in pluginRegistry.allPlugins(config: config, host: pluginHost) {
+            guard plugin.manifest.openSchemes.contains(scheme) else { continue }
+            let ctx = makePluginContext(for: plugin.manifest, pluginConfig: config)
+            if let source = plugin as? any SessionSourcePlugin,
+                source.validateOpenURL(url.absoluteString, context: nil) != nil
+            {
+                source.openSessionURL(url, context: ctx, completion: completion)
+                return
+            }
+            if let enricher = plugin as? any SessionEnricherPlugin,
+                enricher.validateOpenURL(url.absoluteString, context: nil) != nil
+            {
+                enricher.openSessionURL(url, context: ctx, completion: completion)
+                return
+            }
         }
-        let names: Set<String> = [
-            "open_chat_id", "open_thread_id", "openchatid", "openthreadid", "thread_position",
-        ]
-        guard components.path == "/client/thread/open", items.count == names.count,
-            Set(items.map(\.name)) == names
-        else { return nil }
-        let values = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
-        guard values["open_chat_id"] == values["openchatid"],
-            values["open_thread_id"] == values["openthreadid"], values["thread_position"] == "-1"
-        else { return nil }
-        return SourceOpening.feishuThreadURL(
-            chatID: values["open_chat_id"] ?? "", threadID: values["open_thread_id"] ?? "")
+        completion(HuantaiError.invalidOpenURL)
     }
 
-    private func deepSeekHarnessRoot(_ configuration: StoreConfiguration) -> URL {
-        (configuration.deepSeekHarnessHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? deepSeekHarnessDirectory).resolvingSymlinksInPath().standardizedFileURL
-    }
+    // MARK: - Persistence & Locking
 
-    private func orcaRoot(_ configuration: StoreConfiguration) -> URL {
-        (configuration.orcaHome.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? orcaDirectory).resolvingSymlinksInPath().standardizedFileURL
-    }
-
-    private func validatedMapping(_ string: String, configuration: StoreConfiguration) -> String? {
-        guard let value = Self.validatedOpenURL(string), let url = URL(string: value) else { return nil }
-        if let target = DeepSeekHarnessOpenTarget(url: url),
-            target.dataDir != deepSeekHarnessRoot(configuration).path
-        {
-            return nil
-        }
-        if let target = OrcaOpenTarget(url: url),
-            target.dataDir != orcaRoot(configuration).path
-        {
-            return nil
-        }
-        return value
-    }
-
-    private func deepSeekHarnessOpenURL(
-        for session: SessionRecord, mapping: String?, configuration: StoreConfiguration
-    ) -> String? {
-        if let mapping, let value = validatedMapping(mapping, configuration: configuration) { return value }
-        guard session.id.hasPrefix("dsh:") else { return nil }
-        // Derive cached links too: old indexes stored only the application entry, and source settings
-        // are authoritative if an index or mapping was copied from another data directory.
-        return SourceOpening.deepSeekHarnessURL(
-            sessionID: String(session.id.dropFirst(4)), dataDirectory: deepSeekHarnessRoot(configuration))
-    }
-
-    private func orcaOpenURL(
-        for session: SessionRecord, mapping: String?, configuration: StoreConfiguration
-    ) -> String? {
-        if let mapping, let value = validatedMapping(mapping, configuration: configuration) { return value }
-        if let existing = session.openURL,
-            let validated = validatedMapping(existing, configuration: configuration)
-        {
-            return validated
-        }
-        return SourceOpening.orcaURL
-    }
-
-    private struct ThreadMetadata {
-        var id: String
-        var title: String
-        var cwd: String
-        var source: String
-        var rolloutPath: String
-    }
     private struct Preferences: Codable {
         var favorites: Set<String> = []
         var openMappings: [String: String] = [:]
@@ -904,331 +781,6 @@ public final class SessionStore: @unchecked Sendable {
             openMappings = try values.decodeIfPresent([String: String].self, forKey: .openMappings) ?? [:]
             completed = try values.decodeIfPresent(Set<String>.self, forKey: .completed) ?? []
         }
-    }
-    private struct ScanCache: Codable, Equatable {
-        // Recompute replies previously advanced by Botmux silent control markers.
-        static let currentVersion = 4
-        var version: Int? = currentVersion
-        var entries: [String: ScanEntry] = [:]
-    }
-    private struct ScanEntry: Codable, Equatable {
-        var path: String
-        var size: UInt64
-        var modified: TimeInterval
-        var lastAIReplyAt: Date?
-        var preview: String?
-        var readOffset: UInt64?
-        var fileNumber: UInt64?
-    }
-
-    private func sourceName(_ value: String) -> String {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ["cli", "exec", "app", "vscode", "mcp", "codex"].contains(trimmed.lowercased()) {
-            return "Codex"
-        }
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            // Inspect only the top-level tag. Internal parent IDs and source payloads never
-            // become display labels or persist in the public index.
-            if trimmed.utf8.count <= 16_384,
-                let descriptor = try? JSONDecoder().decode(SourceDescriptor.self, from: Data(trimmed.utf8)),
-                descriptor.isSubagent
-            {
-                return "Codex 子会话"
-            }
-            return "其他来源"
-        }
-        return trimmed.isEmpty ? "未知来源" : String(cleanMetadata(trimmed).prefix(32))
-    }
-
-    private struct SourceDescriptor: Decodable {
-        var isSubagent: Bool
-        private enum CodingKeys: String, CodingKey { case subagent }
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            if container.contains(.subagent) {
-                isSubagent = !(try container.decodeNil(forKey: .subagent))
-            } else {
-                isSubagent = false
-            }
-        }
-    }
-
-    /// SQLite title columns may contain transport wrappers or full initial prompts.
-    /// Only short display titles enter snapshots; rejected values are never truncated into labels.
-    private func validDisplayTitle(_ value: String) -> String? {
-        guard value.count <= 160 else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let markers = [
-            "<botmux_", "<session_id>", "<user_message>", "<codex_delegation>",
-            "# agents.md", "<environment_context>", "<instructions>",
-        ]
-        let lowercase = trimmed.lowercased()
-        guard !markers.contains(where: { lowercase.contains($0) }) else { return nil }
-        let cleaned = cleanMetadata(trimmed)
-        return cleaned.isEmpty ? nil : cleaned
-    }
-
-    private func displayTitle(_ value: String, id: String) -> String {
-        validDisplayTitle(value) ?? "未命名会话 · " + String(cleanMetadata(id).prefix(8))
-    }
-
-    private func cleanMetadata(_ value: String) -> String {
-        String(
-            String(
-                String.UnicodeScalarView(
-                    value.unicodeScalars.filter {
-                        !CharacterSet.controlCharacters.contains($0)
-                    })
-            ).prefix(1000))
-    }
-
-    func localSearchFiles(configuration: StoreConfiguration) throws -> [(String, URL?)] {
-        try withStoreLock {
-            let root = configuration.codexHome.map { URL(fileURLWithPath: $0) } ?? codexDirectory
-            let resolved = root.resolvingSymlinksInPath().standardizedFileURL
-            let prefixes = ["sessions", "archived_sessions"].map {
-                resolved.appendingPathComponent($0).path + "/"
-            }
-            return try readLocalMetadata(in: root).map {
-                ($0.id, safeRolloutURL(path: $0.rolloutPath, allowedPrefixes: prefixes))
-            }
-        }
-    }
-
-    private func safeRolloutURL(path: String, allowedPrefixes: [String]) -> URL? {
-        guard !path.isEmpty, path.hasPrefix("/") else { return nil }
-        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
-        guard resolved.pathExtension == "jsonl",
-            allowedPrefixes.contains(where: { resolved.path.hasPrefix($0) })
-        else { return nil }
-        return resolved
-    }
-
-    /// Codex stores generated and renamed display titles separately from the initial prompt.
-    /// The index is append-only: later valid entries for a thread replace earlier names.
-    private func readCodexDisplayTitles(in root: URL) -> [String: String] {
-        let url = root.appendingPathComponent("session_index.jsonl")
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-            values.isRegularFile == true, values.isSymbolicLink != true,
-            let handle = try? FileHandle(forReadingFrom: url)
-        else { return [:] }
-        defer { try? handle.close() }
-        struct Entry: Decodable {
-            let id: String
-            let threadName: String
-            enum CodingKeys: String, CodingKey {
-                case id
-                case threadName = "thread_name"
-            }
-        }
-        let decoder = JSONDecoder()
-        var titles: [String: String] = [:]
-        var pending = Data()
-        // Stream bounded lines so an incomplete write or oversized malformed record is harmless.
-        var skippingOversizedLine = false
-        while let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
-            for byte in chunk {
-                if byte == 10 {
-                    if !skippingOversizedLine,
-                        let entry = try? decoder.decode(Entry.self, from: pending),
-                        let title = validDisplayTitle(entry.threadName)
-                    {
-                        titles[entry.id] = title
-                    }
-                    pending.removeAll(keepingCapacity: true)
-                    skippingOversizedLine = false
-                } else if !skippingOversizedLine {
-                    if pending.count < 64 * 1024 {
-                        pending.append(byte)
-                    } else {
-                        pending.removeAll(keepingCapacity: true)
-                        skippingOversizedLine = true
-                    }
-                }
-            }
-        }
-        return titles
-    }
-
-    private func readLocalMetadata(in root: URL) throws -> [ThreadMetadata] {
-        let dbURL = root.appendingPathComponent("state_5.sqlite")
-        guard fileManager.fileExists(atPath: dbURL.path),
-            (try? dbURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true
-        else {
-            cachedLocalMetadata = nil
-            throw HuantaiError.sourceUnavailable("本地 Codex 索引不存在或是软链接")
-        }
-        let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
-        let indexURL = root.appendingPathComponent("session_index.jsonl")
-        let stamp = (try? FileStamp(url: dbURL)).map { dbStamp in
-            LocalMetadataStamp(
-                dbPath: dbURL.path,
-                db: dbStamp,
-                wal: try? FileStamp(url: walURL),
-                sessionIndex: try? FileStamp(url: indexURL))
-        }
-        if let stamp, let cached = cachedLocalMetadata, cached.stamp == stamp {
-            return cached.threads
-        }
-        let query = "SELECT id, title, cwd, source, rollout_path FROM threads"
-        let (database, statement) = try openLocalMetadataQuery(dbURL: dbURL, walURL: walURL, query: query)
-        defer {
-            sqlite3_finalize(statement)
-            sqlite3_close(database)
-        }
-        let displayTitles = readCodexDisplayTitles(in: root)
-        var threads: [ThreadMetadata] = []
-        func column(_ index: Int32) -> String {
-            guard let value = sqlite3_column_text(statement, index) else { return "" }
-            return String(cString: value)
-        }
-        var step = sqlite3_step(statement)
-        while step == SQLITE_ROW {
-            let id = column(0)
-            if !id.isEmpty {
-                threads.append(
-                    ThreadMetadata(
-                        id: id, title: displayTitles[id] ?? displayTitle(column(1), id: id), cwd: column(2),
-                        source: sourceName(column(3)), rolloutPath: column(4)))
-            }
-            step = sqlite3_step(statement)
-        }
-        guard step == SQLITE_DONE else { throw HuantaiError.sourceUnavailable("读取会话元数据失败") }
-        if let stamp { cachedLocalMetadata = (stamp, threads) }
-        return threads
-    }
-
-    private func openLocalMetadataQuery(
-        dbURL: URL, walURL: URL, query: String
-    ) throws -> (OpaquePointer, OpaquePointer) {
-        func openAndPrepare(filename: String, flags: Int32) -> (OpaquePointer, OpaquePointer)? {
-            var database: OpaquePointer?
-            guard sqlite3_open_v2(filename, &database, flags, nil) == SQLITE_OK, let database else {
-                if let database { sqlite3_close(database) }
-                return nil
-            }
-            sqlite3_busy_timeout(database, 2000)
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK, let statement else {
-                sqlite3_close(database)
-                return nil
-            }
-            return (database, statement)
-        }
-        if let opened = openAndPrepare(
-            filename: dbURL.path, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX)
-        {
-            return opened
-        }
-        // A cleanly closed WAL-mode database without a -wal sidecar fails under plain SQLITE_OPEN_READONLY
-        // because SQLite cannot create a -shm file; reading it as immutable avoids both failure and disk writes.
-        if !fileManager.fileExists(atPath: walURL.path) {
-            var components = URLComponents()
-            components.scheme = "file"
-            components.path = dbURL.path
-            components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
-            if let uri = components.string,
-                let opened = openAndPrepare(
-                    filename: uri, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI)
-            {
-                return opened
-            }
-        }
-        throw HuantaiError.sourceUnavailable("本地 Codex 索引不可读或元数据格式暂不支持")
-    }
-
-    /// Only display and routing metadata is selected; private JSON rows are never loaded.
-    private func readBotmuxAssociations() -> (
-        sessionIDs: Set<String>, titles: [String: String], openURLs: [String: String],
-        unavailableReasons: [String: String], databaseCount: Int
-    ) {
-        let root = botmuxDirectory.resolvingSymlinksInPath().standardizedFileURL
-        guard
-            let children = try? fileManager.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                options: [.skipsHiddenFiles])
-        else {
-            return ([], [:], [:], [:], 0)
-        }
-        var ids = Set<String>()
-        var titles: [String: String] = [:]
-        var openURLs: [String: String] = [:]
-        var unavailableReasons: [String: String] = [:]
-        var count = 0
-        for directory in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).prefix(32) {
-            guard
-                let properties = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
-                ),
-                properties.isDirectory == true, properties.isSymbolicLink != true
-            else { continue }
-            let url = directory.appendingPathComponent("sessions.db")
-            guard url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root.path + "/"),
-                fileManager.fileExists(atPath: url.path),
-                (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true
-            else { continue }
-            var database: OpaquePointer?
-            guard
-                sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
-                    == SQLITE_OK,
-                let database
-            else {
-                if let database { sqlite3_close(database) }
-                continue
-            }
-            defer { sqlite3_close(database) }
-            sqlite3_busy_timeout(database, 500)
-            var statement: OpaquePointer?
-            // json_extract avoids loading or persisting the private JSON row.
-            let query =
-                "SELECT json_extract(row, '$.cliSessionId'), json_extract(row, '$.title'), json_extract(row, '$.nativeSessionTitle'), json_extract(row, '$.scope'), json_extract(row, '$.chatId'), json_extract(row, '$.larkThreadId'), json_extract(row, '$.rootMessageId') FROM sessions WHERE json_valid(row)"
-            guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK, let statement else {
-                continue
-            }
-            defer { sqlite3_finalize(statement) }
-            count += 1
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if let value = sqlite3_column_text(statement, 0) {
-                    let id = String(cString: value)
-                    if !id.isEmpty {
-                        ids.insert(id)
-                        if titles[id] == nil {
-                            let title = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
-                            let nativeTitle =
-                                sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? ""
-                            titles[id] = validDisplayTitle(title) ?? validDisplayTitle(nativeTitle)
-                        }
-                        let scope = sqlite3_column_text(statement, 3).map { String(cString: $0) } ?? ""
-                        let chatID = sqlite3_column_text(statement, 4).map { String(cString: $0) } ?? ""
-                        var threadID = sqlite3_column_text(statement, 5).map { String(cString: $0) } ?? ""
-                        let rootID = sqlite3_column_text(statement, 6).map { String(cString: $0) } ?? ""
-                        if scope == "thread", SourceOpening.feishuChatURL(chatID: chatID) != nil,
-                            !BotmuxTopics.validTopic(threadID)
-                        {
-                            threadID = botmuxTopics.topic(root: rootID) ?? threadID
-                        }
-                        if scope == "chat", let link = SourceOpening.feishuChatURL(chatID: chatID) {
-                            openURLs[id] = link
-                            unavailableReasons.removeValue(forKey: id)
-                        } else if scope == "thread",
-                            let link = SourceOpening.feishuThreadURL(chatID: chatID, threadID: threadID)
-                        {
-                            openURLs[id] = link
-                            unavailableReasons.removeValue(forKey: id)
-                        } else {
-                            unavailableReasons[id] =
-                                scope == "thread"
-                                ? (SourceOpening.feishuChatURL(chatID: chatID) == nil
-                                    ? "Botmux 话题缺少有效飞书聊天 ID"
-                                    : "Botmux 话题缺少有效的 omt_ 话题 ID；需要补充对应话题链接")
-                                : "Botmux 记录没有有效飞书聊天目标（如 headless 会话）"
-                        }
-                    }
-                }
-            }
-        }
-        return (ids, titles, openURLs, unavailableReasons, count)
     }
 
     private func withStoreLock<T>(_ action: () throws -> T) throws -> T {
@@ -1295,13 +847,6 @@ public final class SessionStore: @unchecked Sendable {
         try encoder.encode(value).write(to: url, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         decodedFiles[name] = (try FileStamp(url: url), value)
-    }
-
-    private struct LocalMetadataStamp: Equatable {
-        var dbPath: String
-        var db: FileStamp
-        var wal: FileStamp?
-        var sessionIndex: FileStamp?
     }
 
     private struct FileStamp: Equatable {

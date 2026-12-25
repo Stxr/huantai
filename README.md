@@ -4,13 +4,13 @@
 
 **像换台一样切换窗口。**
 
-Codex / Botmux 会话管理 · 彩色额度圆环 · 全局快捷键 · 原生 SwiftUI
+插件化 AI 会话聚合 · 多 Token Plan 额度圆环 · 全局快捷键 · 原生 SwiftUI
 
-<img src="docs/public/images/platforms.svg" alt="macOS 14+ · Apple Silicon ARM64 · Swift 6 · v0.2.5" width="460">
+<img src="docs/public/images/platforms.svg" alt="macOS 14+ · Apple Silicon ARM64 · Swift 6 · v0.3.0" width="460">
 
 <br><br>
 
-**[下载 Mac ARM64 版](https://github.com/Stxr/huantai/releases/latest)** &nbsp; · &nbsp; [使用指南](docs/public/usage.md) &nbsp; · &nbsp; [从源码构建](#从源码构建)
+**[下载 Mac ARM64 版](https://github.com/Stxr/huantai/releases/latest)** &nbsp; · &nbsp; [使用指南](docs/public/usage.md) &nbsp; · &nbsp; [插件开发](docs/public/plugins.md) &nbsp; · &nbsp; [Agent 入门手册](docs/public/agent-guide.md) &nbsp; · &nbsp; [从源码构建](#从源码构建)
 
 </div>
 
@@ -40,8 +40,9 @@ Codex / Botmux 会话管理 · 彩色额度圆环 · 全局快捷键 · 原生 S
 | 📱 **飞书看板** | 用 `ht bot create` 扫码创建机器人，私聊 `/status` 查看额度、筛选会话与翻页。 |
 | ⌨️ **键盘导航** | 打开浮窗、上一个 / 下一个、历史后退 / 前进，常用动作都有全局快捷键。 |
 | ⭐ **收藏与完成** | 收藏重要任务，默认隐藏已完成项；需要时随时查看与恢复。 |
-| ◔ **额度一瞥** | 菜单栏圆环显示每日建议或每周剩余，颜色与参考点提示当前节奏。 |
-| 🧩 **三个入口** | 原生 App、`ht` CLI、本机 Web 详情共用索引、收藏与完成状态。 |
+| ◔ **额度一瞥** | 菜单栏圆环显示每日建议或每周剩余，颜色与参考点提示当前节奏；支持内置与外部 JS/TS 私有 Token Plan 插件。 |
+| 🔌 **插件架构** | 核心与外部集成解耦：Codex、AGY、DSH、Orca、Alma、Botmux、飞书看板与本地 Web 均以默认内置插件提供，可按需开关；支持 `ht plugin add` 接入公司私有 Token Plan 或自定义会话来源（见[插件指南](docs/public/plugins.md)）。 |
+| 🧩 **三个入口** | 原生 App、`ht` CLI、本机 Web 详情共用索引、收藏、完成状态与插件配置。 |
 
 切换会话后，屏幕角落的 Toast 显示当前位置，不抢焦点。在成功打开后的 **15 秒内**按 `⌘⇧D`，就能完成当前任务并进入下一项。按 `⌘⇧Z` 撤回最近一次完成并返回该会话，可连续撤回，不受15秒限制。鼠标点击收藏或完成只修改状态。
 
@@ -61,7 +62,7 @@ Codex / Botmux 会话管理 · 彩色额度圆环 · 全局快捷键 · 原生 S
 
 **每周剩余**用绿色显示余量，用红色标出超过当日参考的消耗，外侧圆点标示当日建议保留的位置。偏爱简洁，也可以切回原来的 Logo。
 
-浮窗还会显示周重置时间、可用重置卡数量与逐张期限。Codex 返回 Credits 余额时，浮窗会单独列出余额。在「设置 → 同步与状态 → 账户额度」选好最后可用日，就能看到今天至少要留多少 Credits、现在还能用多少。
+浮窗顶部可按需切换各个已启用的额度插件（内置 Codex、AGY，或外部接入的公司私有 Token Plan），展示重置日期、次级窗口、可用重置卡数量与逐张期限。当插件返回余额（如 Codex Credits 或私有 Token 余额）时，浮窗会单独列出余额；在「设置 → 同步与状态 → 账户额度」选好最后可用日，即可查看今日至少预留与今日可用额度。
 
 ## 调成你的工作方式
 
@@ -89,7 +90,7 @@ Codex / Botmux 会话管理 · 彩色额度圆环 · 全局快捷键 · 原生 S
 
 支持 **Apple Silicon（ARM64）与 macOS 14 及以上**。
 
-1. 从 [Releases](https://github.com/Stxr/huantai/releases/latest) 下载 `huantai-v0.2.5-macos-arm64.dmg`。
+1. 从 [Releases](https://github.com/Stxr/huantai/releases/latest) 下载 `huantai-v0.3.0-macos-arm64.dmg`。
 2. 打开 DMG，沿箭头将左侧「换台」拖入右侧 Applications（应用程序）。
 3. 从“应用程序”打开换台，然后推出安装磁盘。升级时先退出旧版，再拖入替换；已有设置会保留。
 4. 点击菜单栏圆环，或按 `⌘⌥,` 开始换台。
@@ -106,7 +107,7 @@ Codex / Botmux 会话管理 · 彩色额度圆环 · 全局快捷键 · 原生 S
 请帮我安装 DSH 会话跳转桥：先阅读 https://github.com/Stxr/dsh-session-bridge 的 README，再用 plugin_manager 将推荐的 Git 版本安装到 desktop profile，按返回结果处理重启并检查桥接是否就绪。
 ```
 
-AI 会按照插件仓库说明安装固定 Git 版本；若选择本地目录安装，须保留对应目录。打开换台中的普通 DSH 会话或使用换台快捷键，即可定位到对应会话；归档会话需先恢复，子会话暂不支持。精确跳转还需要本次集成后的换台构建，现有 Release v0.2.5 安装包早于此功能，可先按下文[从源码构建](#从源码构建)使用。
+AI 会按照插件仓库说明安装固定 Git 版本；若选择本地目录安装，须保留对应目录。打开换台中的普通 DSH 会话或使用换台快捷键，即可定位到对应会话；归档会话需先恢复，子会话暂不支持。
 
 ### 终端也能换台
 
@@ -119,7 +120,10 @@ ht query 搜索                    # 按标题或目录查找
 ht open <会话ID或唯一前缀>         # 打开对应来源
 ht complete <会话ID>              # 完成任务
 ht reopen <会话ID>                # 恢复为未完成
-ht usage refresh --json          # 刷新额度摘要
+ht usage refresh --json          # 刷新所有已启用插件的额度摘要
+ht plugin builtin                # 查看与开关默认内置插件
+ht plugin add ./examples/plugins/private-token-plan  # 安装外部 JS/TS 插件
+ht plugin test company-token-plan # 试运行插件并校验返回结构
 ht bot create --name 换台状态助手  # 扫码创建并绑定飞书机器人
 ```
 
@@ -133,7 +137,7 @@ Web 详情随 App 运行，访问 `http://127.0.0.1:18784/`，查看筛选、连
 
 ## 原生、轻巧，数据留在本机
 
-Swift + AppKit + SwiftUI，没有第三方 Swift 包依赖，SQLite 使用系统库。
+Swift + AppKit + SwiftUI，核心模块 `HuantaiCore` 零外部依赖；内置插件按需链接系统 SQLite，外部 JS/TS 插件由本机 Bun 或 Node.js 在独立短生命周期子进程中运行。
 
 本机会话每 **5 秒**扫描，显式配置的远端每 **30 秒**通过 SSH 只读同步，额度每 **5 分钟**更新。未变化日志复用缓存，追加日志增量读取；仅保留最后一条可见 AI 回复的短预览，最多 320 字符，不读取认证文件、不保存完整对话。Web 服务只监听 `127.0.0.1`。
 
@@ -155,7 +159,7 @@ Swift + AppKit + SwiftUI，没有第三方 Swift 包依赖，SQLite 使用系统
 ```bash
 ./scripts/test.sh
 xcrun swift-format lint --strict --recursive Package.swift Sources Tests
-./scripts/release.sh v0.2.5
+./scripts/release.sh v0.3.0
 ```
 
 发布脚本只构建 ARM64，输出 DMG、CLI 压缩包与 SHA-256 校验文件到 `dist/`。运行数据、构建缓存、账户日志及内部审阅记录不进入仓库或发布包。
@@ -166,7 +170,7 @@ xcrun swift-format lint --strict --recursive Package.swift Sources Tests
 
 <div align="center">
 
-[使用指南](docs/public/usage.md) · [开发与测试](docs/public/development.md) · [发布流程](docs/public/releasing.md) · [截图来源](docs/public/images/README.md)
+[使用指南](docs/public/usage.md) · [插件指南](docs/public/plugins.md) · [Agent 入门手册](docs/public/agent-guide.md) · [开发与测试](docs/public/development.md) · [发布流程](docs/public/releasing.md) · [截图来源](docs/public/images/README.md)
 
 <sub>本仓库暂未添加开源许可证。</sub>
 

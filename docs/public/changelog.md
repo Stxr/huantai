@@ -1,5 +1,17 @@
 # 版本日志
 
+## v0.3.0 · 2026-12-25
+
+- **纯插件化架构重构**：`HuantaiCore` 剥离全部外部依赖与产品耦合（`dependencies: []`），将 Codex、AGY、Botmux、DeepSeek Harness、Orca、Alma、远端 SSH Codex、本地 Web、飞书看板与任务音效 Hook 封装为 11 个默认内置插件（`HuantaiBuiltinPlugins`），统一由 `<HUANTAI_HOME>/plugins.json` 管理。
+- **外部 JS/TS 插件宿主与私有 Token Plan 支持**：新增 `ht plugin` 全套管理命令（`list`/`add`/`rm`/`on`/`off`/`options`/`test`/`builtin`/`preset`/`dump`）与 App「设置 → 插件管理」界面，支持通过本地文件、目录、`github:owner/repo` 或 `npm:<pkg>` 安装外部 JS/TS 插件（Bun 优先 / Node >= 22.6 兜底），无需修改换台源码即可接入公司私有 Token Plan 或内部会话来源。
+- **多插件通用额度与余额安全线**：菜单栏圆环、浮窗额度页签、`ht usage`、本机 Web 详情与飞书看板卡片全面支持任意内置与外部额度插件（含 AGY 5 小时次级窗口、Codex Credits 及私有 Token Plan 余额与今日安全线）。
+- **新增会话来源与检索体验**：新增 Orca 工作区/终端实时监听与伴生桥接、Alma Hooks 同步、会话正文深度搜索及启动缓存加速。
+- **Agent 入门与插件开发文档**：新增仓库根目录 `AGENTS.md`、面向 AI Coding Agent 的 `docs/public/agent-guide.md` 及可运行私有 Token Plan 插件示例 `examples/plugins/private-token-plan/`。
+
+[完整 Diff：v0.2.6 → v0.3.0](https://github.com/Stxr/huantai/compare/v0.2.6...v0.3.0)
+
+macOS 14+／Apple Silicon；安装包采用临时签名，未 Apple 公证。
+
 ## v0.2.6 · 2026-11-10
 
 - 修复本机 Botmux 静默轮询回复刷新会话排序和预览的问题，忽略 `BOTMUX_NOTHING_TO_SEND`、旧版 `BOTMUX_NO_REPLY` 及重复静默标记。

@@ -1,5 +1,6 @@
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class VisibleReplyTextTests: XCTestCase {

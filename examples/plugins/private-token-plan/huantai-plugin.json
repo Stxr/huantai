@@ -1,0 +1,7 @@
+{
+  "id": "company-token-plan",
+  "name": "Company Token Plan",
+  "version": "1.0.0",
+  "description": "公司内部私有 Token Plan 额度插件示例（支持 HTTP API 与本地演练模式）",
+  "entry": "index.ts"
+}

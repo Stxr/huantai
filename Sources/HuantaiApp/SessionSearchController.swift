@@ -9,7 +9,8 @@ struct SessionSearchState {
 
 /// Debounces typing and cancels obsolete reads. Results are delivered on the main queue.
 final class SessionSearchController {
-    typealias Search = (String, @escaping () -> Bool, (SessionSearchResult) -> Void) -> SessionSearchResult
+    typealias Search = (String, @escaping @Sendable () -> Bool, (SessionSearchResult) -> Void) ->
+        SessionSearchResult
     private let queue = DispatchQueue(label: "huantai.session-search", qos: .userInitiated)
     private let search: Search
     private let changed: (SessionSearchState) -> Void
@@ -24,7 +25,10 @@ final class SessionSearchController {
         request?.cancel()
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         changed(SessionSearchState(query: term, isSearching: !term.isEmpty))
-        guard !term.isEmpty else { request = nil; return }
+        guard !term.isEmpty else {
+            request = nil
+            return
+        }
         let current = Request()
         request = current
         let search = search
@@ -49,7 +53,15 @@ final class SessionSearchController {
     private final class Request: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
-        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
-        func cancel() { lock.lock(); defer { lock.unlock() }; cancelled = true }
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+        func cancel() {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
+        }
     }
 }

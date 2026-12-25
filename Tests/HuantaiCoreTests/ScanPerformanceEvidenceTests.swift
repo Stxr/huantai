@@ -2,9 +2,14 @@ import CSQLite
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class ScanPerformanceEvidenceTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     /// Record timing evidence without a machine-dependent CI threshold; byte counts enforce incrementality.
     func test303SessionWarmAndSingleAppendScans() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -37,7 +42,7 @@ final class ScanPerformanceEvidenceTests: XCTestCase {
                     "INSERT INTO threads VALUES ('\(id)','合成会话','/fixture','cli','\(path)')", nil, nil, nil),
                 SQLITE_OK)
         }
-        let store = SessionStore(
+        let store = makeBuiltinStore(
             dataDirectory: root.appendingPathComponent("state"), codexDirectory: codex,
             botmuxDirectory: root.appendingPathComponent("empty-botmux"),
             deepSeekHarnessDirectory: root.appendingPathComponent("empty-dsh"),

@@ -2,9 +2,14 @@ import CSQLite
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class OrcaTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private func createOrcaDatabase(at url: URL) throws -> OpaquePointer {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
@@ -220,7 +225,7 @@ final class OrcaTests: XCTestCase {
         exec(orcaDB, "INSERT INTO agent_session_tabs VALUES ('tab-agy', 'orca-agy-only', 1);")
         sqlite3_close(orcaDB)
 
-        let store = SessionStore(
+        let store = makeBuiltinStore(
             dataDirectory: dataDir, codexDirectory: codexDir,
             botmuxDirectory: base.appendingPathComponent("no-botmux"),
             deepSeekHarnessDirectory: dshDir, orcaDirectory: orcaDir)
@@ -245,16 +250,16 @@ final class OrcaTests: XCTestCase {
         XCTAssertEqual(agyOnly.source, "Orca")
 
         // Turning off Orca reverts sharedThreadID cleanly back to Codex.
-        try store.setSessionSource(.orca, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.orca, enabled: false)
         let disabledSnapshot = try store.refresh()
         XCTAssertNil(disabledSnapshot.sessions.first(where: { $0.id == "orca:orca-agy-only" }))
         let reverted = try XCTUnwrap(disabledSnapshot.sessions.first(where: { $0.id == sharedThreadID }))
         XCTAssertEqual(reverted.source, "Codex")
         XCTAssertEqual(reverted.openURL, SourceOpening.codexURL(sessionID: sharedThreadID))
 
-        // Re-enable Orca, verify cachedSnapshot() and fast refreshOrcaOnly() pick up new replies
+        // Re-enable Orca, verify cachedSnapshot() and fast refreshPlugin(id: "orca") pick up new replies
         // and revert closed Orca tabs without re-scanning Codex.
-        try store.setSessionSource(.orca, enabled: true)
+        try store.setPluginEnabled(id: BuiltinPluginID.orca, enabled: true)
         _ = try store.refresh()
         XCTAssertEqual(store.cachedSnapshot()?.sessions.count, 3)
 
@@ -273,7 +278,7 @@ final class OrcaTests: XCTestCase {
         exec(uHandle, "DELETE FROM agent_session_tabs WHERE session_id = 'orca-shared-1';")
         sqlite3_close(uHandle)
 
-        let fast = try store.refreshOrcaOnly()
+        let fast = try store.refreshPlugin(id: BuiltinPluginID.orca, fallbackToFull: true)
         let updatedAgy = try XCTUnwrap(fast.sessions.first(where: { $0.id == "orca:orca-agy-only" }))
         XCTAssertEqual(updatedAgy.lastAIReplyPreview, "即时新回复")
         let closedShared = try XCTUnwrap(fast.sessions.first(where: { $0.id == sharedThreadID }))

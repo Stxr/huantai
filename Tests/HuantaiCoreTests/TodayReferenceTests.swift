@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 

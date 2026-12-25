@@ -6,6 +6,8 @@
 
 默认同时读取 Codex、[官方 DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/README.zh.md) 与 Orca。设置 → 会话来源可分别开关来源、选择数据主目录或恢复默认目录。Codex 默认 `~/.codex`，DeepSeek Harness 默认 `~/.dsh`，Orca 默认 `~/Library/Application Support/Orca`；配置保存后立即刷新，重启继续沿用。关闭来源不会清除收藏或完成状态；更换目录不会继承旧目录的缓存记录。
 
+在「设置 → 会话来源」勾选 Alma，换台会在 `~/.config/alma/hooks.json` 注册内置命令 `ht hook alma`，无需插件。打开已有对话即可同步，点击列表项可返回对应会话。换台仅保存最近 500 个会话的标题、状态、活动时间、模型、工具名、用量和会话 ID，不保存消息正文或工具参数。列表中的运行状态与手动完成标记相互独立。取消勾选会移除换台注册的命令并隐藏列表项，保留本机快照。
+
 Orca 从 `agent-session-domain.db` 只读索引当前打开的聊天标签页，并优先把 Orca 托管的 Codex 会话归属到 Orca（点击或快捷键换台时优先跳到 Orca，不产生重复条目）。安装本仓库的 [Huantai Session Bridge](../../plugins/orca-session-bridge/README.md) 插件后，可同步文件夹工作区路径与实时终端代理，并通过本机鉴权桥接直接切换 Git worktree、文件夹工作区和终端窗格；未安装插件时，Git worktree 与终端会自动回退到 `orca` CLI。手动配置的裸 `orca://open` 只唤起 Orca 应用；带参数的精确链接由换台内部处理。
 
 DeepSeek Harness 从 `sessions/<项目>/<会话>/session[.vN].jsonl[.zstd]` 读取标题、目录及真实可见 AI 回复，按回复事件的毫秒时间排序，与 Codex 共用列表、收藏和完成状态。压缩读取可使用 Node.js 24+、本机官方桌面客户端的运行时或已安装的 zstd。当前核验的格式为 v0 至 v4，未知代际和不可读记录会提示，不以旧代际冒充当前记录。打开或切换 DeepSeek Harness 会话，需要将[DSH 会话跳转桥](https://github.com/Stxr/dsh-session-bridge)安装到官方桌面应用的 **desktop profile**（初版兼容 0.2.2-rc.1）。换台先唤起应用，再提交会话 ID 和数据目录，等待目标历史加载并核对主窗口选择；成功后 Toast 显示“已切换会话”，撤回完成显示“已返回会话”，此时才建立15秒内的完成窗口。插件未安装、窗口未就绪、会话归档、加载失败或超时会显示原因；归档会话须先在 DSH 中恢复。初版支持普通会话，子会话暂不支持。手动配置的裸 `dsh://open` 保留只唤起应用的行为；带参数的精确链接由换台内部处理，不作为 DSH 通用系统深链接。
@@ -42,21 +44,32 @@ DeepSeek Harness 从 `sessions/<项目>/<会话>/session[.vN].jsonl[.zstd]` 读�
 
 数字保持菜单栏的原生文字颜色；空间足够时居中，否则放在圆环旁边。悬停查看更准确的数值和来源。未知数据显示问号，周期过期等待刷新，不伪造零剩余。
 
-账户额度通过现有登录的 Codex app-server 只读获取，每5分钟刷新，设置中也可手动刷新。没有新增登录、授权或重置卡消费行为。重置卡数量角标默认绿色；已知的可用卡在未来 72 小时内到期时显示红色。卡片期限的缺失、未知、不过期与明细不完整分别显示。
+账户额度由已启用的额度插件提供（内置 `codex-quota`、`agy-quota`，以及通过 `ht plugin add` 安装的外部私有 Token Plan 插件），每 5 分钟自动刷新，设置中也可手动刷新。菜单栏与浮窗可分别选择跟踪任意已启用额度插件的轨道；没有新增登录、授权或重置卡消费行为。重置卡数量角标默认绿色；已知的可用卡在未来 72 小时内到期时显示红色。卡片期限的缺失、未知、不过期与明细不完整分别显示。
 
-### Codex Credits
+### 额度余额与今日安全线
 
-Codex 浮窗、Web 详情和 `ht usage` 会单独显示 Credits 余额。数字四舍五入到整数，大于零且不足 1 时显示 `<1`。没有余额数据时隐藏这一行，明确返回零时显示 0。`ht usage refresh --json` 的 `credits.balance` 保留小数，`credits.unlimited` 表示不限量。重置卡数量和有效期单独显示。
+当任意额度插件返回余额信息（如 Codex Credits 余额或公司私有 Token Plan 的剩余 Token 余额）时，浮窗、Web 详情和 `ht usage` 会单独显示余额与单位。数字四舍五入到整数，大于零且不足 1 时显示 `<1`。没有余额数据时隐藏这一行，明确返回零时显示 0。`ht usage refresh --json` 输出统一结构 `providers[].tracks[].balance`（包含 `amount`、`unit`、`unlimited`）。重置卡数量和有效期单独显示。
 
-在「设置 → 同步与状态 → 账户额度」打开「显示 Credits 今日安全线」，选择最后可用日。浮窗、Web 和默认目录下的 `ht usage` 会显示「今日至少留」和「今日还能用」。例如今天首次读到 900 Credits，含今天还剩 3 天，今天就至少留 600。余额降到 750 时，今天还能用 150。
+在「设置 → 同步与状态 → 账户额度」打开「显示余额今日安全线」，选择最后可用日。浮窗、Web 和默认目录下的 `ht usage` 会显示「今日至少留」和「今日还能用」。例如今天首次读到 900 Credits，含今天还剩 3 天，今天就至少留 600。余额降到 750 时，今天还能用 150。
 
 换台用本机每天首次读到的余额按剩余自然日均分，包含今天和所选日期。给后续天数预留的余额当天固定，显示时向上取整。最后一天可以用完。新一天首次成功刷新后重新计算。余额每 5 分钟更新，接近安全线时可手动刷新。离线导入、刷新失败或日期已过时不显示今天的建议。
 
-最后可用日只保存在本机。若到期当天零点就无法使用，请选前一天。日初余额按本机用量缓存记录，同一天切换账户时请留意它仍可能来自之前的账户。
+最后可用日只保存在本机（`quotaBalanceLastDay`）。若到期当天零点就无法使用，请选前一天。日初余额按本机用量缓存记录，同一天切换账户时请留意它仍可能来自之前的账户。
+
+## 插件管理与私有 Token Plan
+
+换台的会话来源（`codex`、`codex-remote`、`botmux`、`deepseek-harness`、`orca`、`alma`）、额度来源（`codex-quota`、`agy-quota`）和扩展能力（`local-web`、`feishu-bot`、`task-hooks`）全部以默认内置插件形式运行，统一由 `<HUANTAI_HOME>/plugins.json` 管理。
+
+在「设置 → 插件管理」或通过 `ht plugin` CLI，你可以：
+- 切换内置插件预设：`all`（全部）或 `essentials`（精简，仅保留核心会话与额度插件，关闭 Web、飞书机器人和任务音效）；
+- 单独启用或关闭任意内置或外部插件；
+- 安装公司内部私有 Token Plan 或自定义会话来源插件（支持本地 `.ts`/`.js`/`.mjs` 文件、目录、`github:owner/repo` 和 `npm:<pkg>`），配置插件选项并一键试运行。
+
+详细协议、CLI 用法与私有 Token Plan 示例见[插件架构与开发指南](plugins.md)。
 
 ## 设置与登录启动
 
-设置为单页连续滚动，依次为快捷键、通用与外观、任务音效、会话来源、同步与状态。全部快捷键集中在同一卡片中，按打开换台、切换会话、完成与撤回分组；使用说明和远端配置可按需展开。
+设置为单页连续滚动，依次为快捷键、通用与外观、插件管理、任务音效、会话来源、同步与状态。全部快捷键集中在同一卡片中，按打开换台、切换会话、完成与撤回分组；使用说明和远端配置可按需展开。
 
 通过齿轮或换台激活时的 `⌘,` 进入设置。设置和列表共用当前浮窗，返回按钮或 Esc 回到列表；录入快捷键时，Esc 先取消录入。
 
@@ -75,6 +88,13 @@ Codex 浮窗、Web 详情和 `ht usage` 会单独显示 Credits 余额。数字�
 ## CLI
 
 ```bash
+ht plugin builtin                 # 查看内置插件状态
+ht plugin on|off <插件ID>         # 开关任意内置或外部插件
+ht plugin preset essentials|all   # 切换精简/全部内置插件预设
+ht plugin add <路径|github:...|npm:...> # 安装外部 JS/TS 插件
+ht plugin options <插件ID> '{"key":"value"}'
+ht plugin test <插件ID>           # 试运行并校验插件输出
+ht plugin dump                    # 查看当前 plugins.json 完整生效结果
 ht config remote-add build-box user@example '~/.codex'
 ht config remote-add bot-box user@example '~/.codex' '~/.botmux/data' # 指定目录即启用 Botmux
 ht config remote-sync             # 等待远端同步并显示状态
@@ -90,7 +110,7 @@ ht reopen <会话ID>
 ht usage refresh --json
 ```
 
-已编译的 CLI 默认使用 `~/Library/Application Support/huantai`。`HUANTAI_HOME`、`HUANTAI_CODEX_HOME` 和 `HUANTAI_BOTMUX_HOME` 分别覆盖状态、Codex 和 Botmux 目录。源码中的 `bin/ht` 是开发启动包装，默认状态为工程 `.local/state/`；使用开发 App 时，两者共享这份数据。
+已编译的 CLI 默认使用 `~/Library/Application Support/huantai`。`HUANTAI_HOME`、`HUANTAI_CODEX_HOME` 和 `HUANTAI_BOTMUX_HOME` 分别覆盖状态、Codex 和 Botmux 目录；所有插件开关、目录选项与远端目标统一保存在 `<HUANTAI_HOME>/plugins.json`。源码中的 `bin/ht` 是开发启动包装，默认状态为工程 `.local/state/`；使用开发 App 时，两者共享这份数据。
 
 `HUANTAI_DSH_HOME` 覆盖 DeepSeek Harness 数据主目录，未指定时读取 `DSH_HOME` 或 `~/.dsh`；`HUANTAI_ORCA_HOME` 覆盖 Orca 数据目录（默认 `~/Library/Application Support/Orca`）。设置中保存的目录优先于环境默认；App、CLI、Web 共用来源开关与目录配置。
 

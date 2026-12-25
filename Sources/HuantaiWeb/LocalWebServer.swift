@@ -32,7 +32,7 @@ public final class LocalWebServer {
             port: port, token: token,
             getSnapshot: {
                 try WebSnapshotEncoder.encode(
-                    store.snapshot(), creditsLastDay: CodexCreditBudget.lastDay(in: .standard))
+                    store.snapshot(), balanceLastDay: QuotaBalanceBudget.lastDay(in: .standard))
             },
             setFavorite: { id, value in
                 try store.setFavorite(id: id, value: value)
@@ -41,25 +41,28 @@ public final class LocalWebServer {
             openSession: { id in
                 guard let session = try store.snapshot().sessions.first(where: { $0.id == id }),
                     let value = session.openURL, let url = URL(string: value),
-                    SessionStore.validatedOpenURL(value) != nil
+                    store.validatedOpenURL(value) != nil
                 else { throw HuantaiError.openUnavailable }
                 let completed = DispatchSemaphore(value: 0)
-                let lock = NSLock()
-                var openingError: Error?
+                final class ErrorBox: @unchecked Sendable {
+                    let lock = NSLock()
+                    var value: Error?
+                }
+                let errorBox = ErrorBox()
                 DispatchQueue.main.async {
-                    SourceOpening.open(url) { error in
-                        lock.lock()
-                        openingError = error
-                        lock.unlock()
+                    store.openSessionURL(url) { error in
+                        errorBox.lock.lock()
+                        errorBox.value = error
+                        errorBox.lock.unlock()
                         completed.signal()
                     }
                 }
                 guard completed.wait(timeout: .now() + 16) == .success else {
                     throw HuantaiError.openUnavailable
                 }
-                lock.lock()
-                let error = openingError
-                lock.unlock()
+                errorBox.lock.lock()
+                let error = errorBox.value
+                errorBox.lock.unlock()
                 if let error { throw error }
             })
         queue.setSpecific(key: queueKey, value: true)
@@ -182,25 +185,37 @@ public final class LocalWebServer {
 
 /// Keep reply-date precision and ordering identical to the shared local index.
 enum WebSnapshotEncoder {
-    static func encode(_ value: IndexSnapshot, now: Date = Date(), creditsLastDay: Date? = nil) throws -> Data
+    static func encode(_ value: IndexSnapshot, now: Date = Date(), balanceLastDay: Date? = nil) throws -> Data
     {
         var snapshot = value
         snapshot.sessions = snapshot.filteredSessions(includeCompleted: true)
-        var agyProjections: [String: UsageProjection] = [:]
-        for group in snapshot.usage.agy?.groups ?? [] {
-            agyProjections[group.id] = .calculate(window: group.weekly, now: now)
+        var providerProjections: [String: [String: UsageProjection]] = [:]
+        var providerBalanceGuidance: [String: [String: String]] = [:]
+        for provider in snapshot.usage.providers {
+            var trackMap: [String: UsageProjection] = [:]
+            var guidanceMap: [String: String] = [:]
+            for track in provider.tracks {
+                trackMap[track.id] = .calculate(window: track.primaryWindow?.usageWindow, now: now)
+                if let guidance = provider.balanceBudget(
+                    trackID: track.id, through: balanceLastDay, now: now)?.displayText
+                {
+                    guidanceMap[track.id] = guidance
+                }
+            }
+            providerProjections[provider.pluginID] = trackMap
+            if !guidanceMap.isEmpty {
+                providerBalanceGuidance[provider.pluginID] = guidanceMap
+            }
         }
         struct Envelope: Encodable {
             let snapshot: IndexSnapshot
-            let usageProjection: UsageProjection
-            let creditGuidance: String?
-            let agyProjections: [String: UsageProjection]
+            let providerProjections: [String: [String: UsageProjection]]
+            let providerBalanceGuidance: [String: [String: String]]
         }
         return try HuantaiJSON.encoder().encode(
             Envelope(
                 snapshot: snapshot,
-                usageProjection: .calculate(window: snapshot.usage.weekly, now: now),
-                creditGuidance: snapshot.usage.creditBudget(through: creditsLastDay, now: now)?.displayText,
-                agyProjections: agyProjections))
+                providerProjections: providerProjections,
+                providerBalanceGuidance: providerBalanceGuidance))
     }
 }

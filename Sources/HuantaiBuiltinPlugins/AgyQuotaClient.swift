@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HuantaiCore
 
 /// Short-lived CLI client for the already-authorized Antigravity CLI (`agy`).
 /// It runs only `agy --print /usage --output-format json`, discards stderr, never reads
@@ -15,7 +16,7 @@ public struct AgyQuotaClient: Sendable {
         self.environment = environment
     }
 
-    public func fetch(executable: URL? = nil, timeout: TimeInterval = 20) throws -> AgyUsageSummary {
+    public func fetch(executable: URL? = nil, timeout: TimeInterval = 20) throws -> QuotaProviderSnapshot {
         guard timeout.isFinite, timeout > 0 else { throw AgyQuotaError.invalidTimeout }
         let executable = try executable ?? Self.findExecutable(environment: environment)
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -55,7 +56,7 @@ public struct AgyQuotaClient: Sendable {
         return try Self.decode(data, observedAt: Date())
     }
 
-    public static func decode(_ data: Data, observedAt: Date = Date()) throws -> AgyUsageSummary {
+    public static func decode(_ data: Data, observedAt: Date = Date()) throws -> QuotaProviderSnapshot {
         guard !data.isEmpty, data.count <= 2 * 1024 * 1024 else {
             throw AgyQuotaError.invalidResponse
         }
@@ -68,12 +69,14 @@ public struct AgyQuotaClient: Sendable {
         guard let rawGroups = response.command?.data?.groups else {
             throw AgyQuotaError.invalidResponse
         }
-        let groups = rawGroups.compactMap { parseGroup($0) }
-        guard !groups.isEmpty else {
+        let tracks = rawGroups.compactMap { parseTrack($0) }
+        guard !tracks.isEmpty else {
             throw AgyQuotaError.invalidResponse
         }
-        return AgyUsageSummary(
-            groups: groups,
+        return QuotaProviderSnapshot(
+            pluginID: BuiltinPluginID.agyQuota,
+            name: "AGY",
+            tracks: tracks,
             observedAt: observedAt,
             status: "AGY CLI 实时读取",
             source: "agy-cli")
@@ -127,11 +130,11 @@ public struct AgyQuotaClient: Sendable {
         throw AgyQuotaError.timeout
     }
 
-    private static func parseGroup(_ raw: RawGroup) -> AgyUsageGroup? {
+    private static func parseTrack(_ raw: RawGroup) -> QuotaTrack? {
         let trimmedName = raw.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return nil }
-        var weekly: UsageWindow?
-        var fiveHour: UsageWindow?
+        var weekly: QuotaWindow?
+        var fiveHour: QuotaWindow?
         for bucket in raw.buckets {
             guard let window = parseWindow(bucket) else { continue }
             if bucket.window == "weekly", weekly == nil {
@@ -140,9 +143,16 @@ public struct AgyQuotaClient: Sendable {
                 fiveHour = window
             }
         }
-        guard weekly != nil || fiveHour != nil else { return nil }
+        let windows = [weekly, fiveHour].compactMap { $0 }
+        guard !windows.isEmpty else { return nil }
         let id = canonicalGroupID(name: trimmedName, buckets: raw.buckets)
-        return AgyUsageGroup(id: id, name: trimmedName, weekly: weekly, fiveHour: fiveHour)
+        let displayName: String
+        switch id {
+        case "gemini": displayName = "Gemini"
+        case "claude-gpt": displayName = "Claude & GPT"
+        default: displayName = trimmedName
+        }
+        return QuotaTrack(id: id, name: displayName, windows: windows)
     }
 
     private static func canonicalGroupID(name: String, buckets: [RawBucket]) -> String {
@@ -161,11 +171,22 @@ public struct AgyQuotaClient: Sendable {
         return collapsed.isEmpty ? "agy-group" : collapsed
     }
 
-    private static func parseWindow(_ bucket: RawBucket) -> UsageWindow? {
+    private static func parseWindow(_ bucket: RawBucket) -> QuotaWindow? {
         let durationMins: Int
+        let id: String
+        let label: String
+        let isPrimary: Bool
         switch bucket.window {
-        case "weekly": durationMins = 10080
-        case "5h": durationMins = 300
+        case "weekly":
+            durationMins = 10080
+            id = "weekly"
+            label = "周额度"
+            isPrimary = true
+        case "5h":
+            durationMins = 300
+            id = "5h"
+            label = "5h"
+            isPrimary = false
         default: return nil
         }
         guard let remaining = bucket.remainingFraction,
@@ -177,7 +198,9 @@ public struct AgyQuotaClient: Sendable {
             resetDate.timeIntervalSince1970 <= Date.distantFuture.timeIntervalSince1970
         else { return nil }
         let usedPercent = min(100, max(0, (1.0 - remaining) * 100.0))
-        return UsageWindow(usedPercent: usedPercent, windowDurationMins: durationMins, resetsAt: resetDate)
+        return QuotaWindow(
+            id: id, label: label, usedPercent: usedPercent,
+            windowDurationMins: durationMins, resetsAt: resetDate, isPrimary: isPrimary)
     }
 
     private static func parseISO8601(_ value: String) -> Date? {

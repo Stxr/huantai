@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiBuiltinPlugins
 import HuantaiCore
 
 enum AppLaunchConfiguration {
@@ -29,10 +30,11 @@ enum AppLaunchConfiguration {
             testing
             ? (dataDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent(
                 "huantai-test-no-orca") : nil
-        return SessionStore(
-            dataDirectory: dataDirectory, codexDirectory: directory("HUANTAI_CODEX_HOME"),
+        let registry = BuiltinPlugins.makeDefaultRegistry(
+            codexDirectory: directory("HUANTAI_CODEX_HOME"),
             botmuxDirectory: directory("HUANTAI_BOTMUX_HOME"),
             deepSeekHarnessDirectory: directory("HUANTAI_DSH_HOME") ?? isolatedDSH,
             orcaDirectory: directory("HUANTAI_ORCA_HOME") ?? isolatedOrca)
+        return SessionStore(dataDirectory: dataDirectory, registry: registry)
     }
 }

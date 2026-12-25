@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiCore
 
 /// Routing metadata only. Never infer a destination from a title or fall back from a topic to its chat.
 struct RemoteBotmuxRoute: Decodable {

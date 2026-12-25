@@ -1,9 +1,14 @@
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class RemoteCodexTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private let nativeID = "019f9d97-401f-7942-b6ba-4cda42ca604e"
     private let target = RemoteTarget(
         id: "example", name: "测试主机", host: "user@example", sessionRoot: "/srv/codex", botmuxEnabled: true)
@@ -12,16 +17,21 @@ final class RemoteCodexTests: XCTestCase {
         let link = try XCTUnwrap(SourceOpening.codexURL(sessionID: nativeID, remoteHost: "dev"))
         let components = try XCTUnwrap(URLComponents(string: link))
         XCTAssertEqual(components.path, "/" + nativeID)
-        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "hostId", value: "remote-ssh-discovered:dev")])
+        XCTAssertEqual(
+            components.queryItems, [URLQueryItem(name: "hostId", value: "remote-ssh-discovered:dev")])
         XCTAssertEqual(SessionStore.validatedOpenURL(link), link)
         let userHost = try XCTUnwrap(SourceOpening.codexURL(sessionID: nativeID, remoteHost: "user@example"))
-        XCTAssertEqual(URLComponents(string: userHost)?.queryItems?.first?.value, "remote-ssh-discovered:user%40example")
+        XCTAssertEqual(
+            URLComponents(string: userHost)?.queryItems?.first?.value, "remote-ssh-discovered:user%40example")
         XCTAssertEqual(SessionStore.validatedOpenURL(userHost), userHost)
         XCTAssertNotNil(SessionStore.validatedOpenURL(SourceOpening.codexURL(sessionID: nativeID)!))
         for suffix in ["&prompt=run", "&hostId=local", "#other"] {
             XCTAssertNil(SessionStore.validatedOpenURL(link + suffix))
         }
-        for query in ["hostId=local", "hostId=remote-ssh-discovered:", "hostId=remote-ssh-discovered:dev%26prompt%3Dbad", "prompt=run", ""] {
+        for query in [
+            "hostId=local", "hostId=remote-ssh-discovered:",
+            "hostId=remote-ssh-discovered:dev%26prompt%3Dbad", "prompt=run", "",
+        ] {
             XCTAssertNil(SessionStore.validatedOpenURL("codex://threads/" + nativeID + "?" + query))
         }
     }
@@ -61,29 +71,35 @@ final class RemoteCodexTests: XCTestCase {
         let store = makeStore(directory)
         let record = try makeRecord()
         store.remoteScanner = RemoteCodexScanner { _ in [record] }
-        try store.setSessionSource(.codex, enabled: false)
-        try store.setSessionSource(.deepSeekHarness, enabled: false)
-        try store.setRemoteTarget(target)
-        var snapshot = try store.refreshRemotes()
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: false)
+        try CodexRemoteSessionPlugin.saveTarget(target, in: store)
+        var snapshot = try store.refresh(waitForRemote: true)
         XCTAssertEqual(snapshot.sessions.map(\.id), [record.id])
-        XCTAssertEqual(snapshot.sessions.first?.openURL, SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
+        XCTAssertEqual(
+            snapshot.sessions.first?.openURL,
+            SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
         XCTAssertNil(snapshot.sessions.first?.openUnavailableReason)
         try store.setFavorite(id: record.id, value: true)
         try store.setCompleted(id: record.id, value: true)
-        try store.setSessionDirectory(.codex, path: directory.appendingPathComponent("other-local").path)
+        _ = try store.updatePluginOption(
+            id: BuiltinPluginID.codex, key: "home",
+            value: .string(directory.appendingPathComponent("other-local").path))
         snapshot = try store.snapshot()
         XCTAssertEqual(snapshot.sessions.count, 1)
         XCTAssertTrue(snapshot.sessions[0].isFavorite)
         XCTAssertTrue(snapshot.sessions[0].isCompleted)
-        XCTAssertEqual(snapshot.sessions[0].openURL, SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
+        XCTAssertEqual(
+            snapshot.sessions[0].openURL, SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host)
+        )
 
         let restarted = makeStore(directory)
         restarted.remoteScanner = RemoteCodexScanner { _ in throw HuantaiError.sourceUnavailable("offline") }
-        snapshot = try restarted.refreshRemotes()
+        snapshot = try restarted.refresh(waitForRemote: true)
         XCTAssertEqual(snapshot.sessions.count, 1)
         XCTAssertTrue(snapshot.sources.last!.status.contains("显示上次缓存"))
         XCTAssertTrue(snapshot.sessions[0].isFavorite)
-        try restarted.removeRemoteTarget(id: target.id)
+        try CodexRemoteSessionPlugin.removeTarget(id: target.id, in: restarted)
         XCTAssertTrue(try restarted.snapshot().sessions.isEmpty)
         XCTAssertTrue(try restarted.refresh().sessions.isEmpty)
     }
@@ -97,13 +113,13 @@ final class RemoteCodexTests: XCTestCase {
             if target.host == "user@example" { return [record] }
             throw HuantaiError.sourceUnavailable("offline")
         }
-        try store.setRemoteTarget(target)
-        _ = try store.refreshRemotes()
+        try CodexRemoteSessionPlugin.saveTarget(target, in: store)
+        _ = try store.refresh(waitForRemote: true)
         var changed = target
         changed.host = "other"
-        try store.setRemoteTarget(changed)
+        try CodexRemoteSessionPlugin.saveTarget(changed, in: store)
         XCTAssertTrue(try store.snapshot().sessions.isEmpty)
-        XCTAssertTrue(try store.refreshRemotes().sessions.isEmpty)
+        XCTAssertTrue(try store.refresh(waitForRemote: true).sessions.isEmpty)
     }
 
     func testBackgroundReadReturnsImmediatelyAndCoalescesConcurrentScans() throws {
@@ -133,8 +149,8 @@ final class RemoteCodexTests: XCTestCase {
         record.openUnavailableReason = nil
         let remoteRecord = record
         store.remoteScanner = RemoteCodexScanner { _ in [remoteRecord] }
-        try store.setRemoteTarget(target)
-        XCTAssertEqual(try store.refreshRemotes().sessions.first?.openURL, link)
+        try CodexRemoteSessionPlugin.saveTarget(target, in: store)
+        XCTAssertEqual(try store.refresh(waitForRemote: true).sessions.first?.openURL, link)
         XCTAssertEqual(try store.refresh().sessions.first?.source, "Botmux")
         XCTAssertEqual(try makeStore(directory).snapshot().sessions.first?.openURL, link)
         let mapped = SourceOpening.feishuChatURL(chatID: "oc_override")!
@@ -174,24 +190,30 @@ final class RemoteCodexTests: XCTestCase {
             if !target.botmuxEnabled { throw HuantaiError.sourceUnavailable("offline") }
             return [remoteRecord]
         }
-        try store.setRemoteTarget(target)
-        _ = try store.refreshRemotes()
+        try CodexRemoteSessionPlugin.saveTarget(target, in: store)
+        _ = try store.refresh(waitForRemote: true)
         try store.setFavorite(id: record.id, value: true)
         var disabled = target
         disabled.botmuxEnabled = false
         disabled.botmuxRoot = ""
-        try store.setRemoteTarget(disabled)
-        XCTAssertEqual(try store.snapshot().sessions.first?.openURL, SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
-        let refreshed = try store.refreshRemotes()
-        XCTAssertEqual(refreshed.sessions.first?.source, "Codex")
-        XCTAssertEqual(refreshed.sessions.first?.openURL, SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
-        XCTAssertEqual(refreshed.sessions.first?.isFavorite, true)
+        try CodexRemoteSessionPlugin.saveTarget(disabled, in: store)
         let restarted = makeStore(directory)
-        XCTAssertFalse(try restarted.configuration().remoteTargets[0].botmuxEnabled)
-        XCTAssertEqual(try restarted.snapshot().sessions.first?.openURL, SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
+        XCTAssertFalse(CodexRemoteSessionPlugin.targets(in: restarted)[0].botmuxEnabled)
+        let reopened = makeStore(directory)
+        reopened.remoteScanner = RemoteCodexScanner { target in
+            var copy = remoteRecord
+            copy = RemoteCodexReader.applyingBotmuxPreference(copy, target: target)
+            return [copy]
+        }
+        let refreshed = try reopened.refresh(waitForRemote: true)
+        XCTAssertEqual(refreshed.sessions.first?.source, "Codex")
+        XCTAssertEqual(
+            refreshed.sessions.first?.openURL,
+            SourceOpening.codexURL(sessionID: nativeID, remoteHost: target.host))
+        XCTAssertEqual(refreshed.sessions.first?.isFavorite, true)
         let mapping = SourceOpening.feishuChatURL(chatID: "oc_manual")!
-        try restarted.setOpenMapping(id: record.id, url: mapping)
-        XCTAssertEqual(try restarted.snapshot().sessions.first?.openURL, mapping)
+        try reopened.setOpenMapping(id: record.id, url: mapping)
+        XCTAssertEqual(try reopened.snapshot().sessions.first?.openURL, mapping)
     }
 
     private func makeRecord() throws -> SessionRecord {
@@ -201,7 +223,7 @@ final class RemoteCodexTests: XCTestCase {
         return try XCTUnwrap(RemoteCodexReader.decode(data, target: target).first)
     }
     private func makeStore(_ directory: URL) -> SessionStore {
-        SessionStore(
+        makeBuiltinStore(
             dataDirectory: directory, codexDirectory: directory.appendingPathComponent("missing"),
             botmuxDirectory: directory.appendingPathComponent("botmux"),
             deepSeekHarnessDirectory: directory.appendingPathComponent("dsh"),

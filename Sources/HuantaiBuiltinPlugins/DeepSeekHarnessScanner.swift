@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiCore
 
 /// Reads official DSH session artifacts without invoking the Harness or changing its storage.
 final class DeepSeekHarnessScanner {

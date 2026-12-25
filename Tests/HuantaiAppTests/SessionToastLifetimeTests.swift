@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import HuantaiApp
 
 final class SessionToastLifetimeTests: XCTestCase {

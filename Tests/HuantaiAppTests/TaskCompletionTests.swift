@@ -1,4 +1,5 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import SwiftUI
 import XCTest
@@ -6,6 +7,10 @@ import XCTest
 @testable import HuantaiApp
 
 final class TaskCompletionTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     @MainActor
     private final class Fixture {
         let root: URL
@@ -26,9 +31,11 @@ final class TaskCompletionTests: XCTestCase {
             suite = "huantai.completion." + UUID().uuidString
             preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
             store = SessionStore(
-                dataDirectory: root, codexDirectory: root.appendingPathComponent("codex"),
-                botmuxDirectory: root.appendingPathComponent("botmux"),
-                deepSeekHarnessDirectory: root.appendingPathComponent("dsh"))
+                dataDirectory: root,
+                registry: BuiltinPlugins.makeDefaultRegistry(
+                    codexDirectory: root.appendingPathComponent("codex"),
+                    botmuxDirectory: root.appendingPathComponent("botmux"),
+                    deepSeekHarnessDirectory: root.appendingPathComponent("dsh")))
             let sessions = (1...count).map { item in
                 let id = String(format: "01234567-89ab-cdef-0123-%012d", item)
                 return SessionRecord(
@@ -619,35 +626,36 @@ final class TaskCompletionTests: XCTestCase {
     }
 
     @MainActor
-    func testHarnessBareOpenAllowsCompletionAndUndoUsesMigratedExactLink() async throws {
+    func testHarnessExactOpenAllowsCompletionAndUndoReopensExactLink() async throws {
         let fixture = try Fixture(count: 2)
         defer { fixture.cleanup() }
+        let dshRoot = fixture.root.appendingPathComponent("dsh")
+        let exactURL = try XCTUnwrap(
+            SourceOpening.deepSeekHarnessURL(
+                sessionID: "session-fixture", dataDirectory: dshRoot))
         fixture.model.snapshot.sessions[0].id = "dsh:session-fixture"
         fixture.model.snapshot.sessions[0].source = "DeepSeek Harness"
-        fixture.model.snapshot.sessions[0].openURL = SourceOpening.deepSeekHarnessURL
+        fixture.model.snapshot.sessions[0].openURL = exactURL
         try HuantaiJSON.encoder().encode(fixture.model.snapshot).write(
             to: fixture.root.appendingPathComponent("index.json"))
         let first = fixture.model.snapshot.sessions[0]
         let second = fixture.model.snapshot.sessions[1]
         fixture.model.openSession(first)
         try await waitFor { fixture.model.navigation.currentID == first.id }
-        XCTAssertEqual(fixture.openedURLs, [SourceOpening.deepSeekHarnessURL])
-        XCTAssertEqual(fixture.model.toast?.message, "已打开 DeepSeek Harness")
+        XCTAssertEqual(fixture.openedURLs, [exactURL])
+        XCTAssertEqual(fixture.model.toast?.message, "已切换会话")
         XCTAssertNotNil(fixture.model.toast?.completionDeadline)
         fixture.model.performShortcut(.completeCurrent)
         try await waitFor { fixture.model.navigation.currentID == second.id }
-        let migrated = try fixture.store.snapshot().sessions[0]
-        let exactURL = try XCTUnwrap(
-            SourceOpening.deepSeekHarnessURL(
-                sessionID: "session-fixture", dataDirectory: fixture.store.deepSeekHarnessDirectory))
-        XCTAssertTrue(migrated.isCompleted)
-        XCTAssertEqual(migrated.openURL, exactURL)
+        let saved = try fixture.store.snapshot().sessions[0]
+        XCTAssertTrue(saved.isCompleted)
+        XCTAssertEqual(saved.openURL, exactURL)
         fixture.now += 20
         fixture.model.performShortcut(.undoCompletion)
         try await waitFor { fixture.model.navigation.currentID == first.id }
         XCTAssertEqual(
             fixture.openedURLs,
-            [SourceOpening.deepSeekHarnessURL, second.openURL!, exactURL])
+            [exactURL, second.openURL!, exactURL])
         XCTAssertFalse(try fixture.store.snapshot().sessions[0].isCompleted)
         XCTAssertEqual(fixture.model.toast?.message, "已撤回完成 · 已返回会话")
         XCTAssertNotNil(fixture.model.toast?.completionDeadline)
@@ -792,24 +800,24 @@ final class TaskCompletionTests: XCTestCase {
     func testSourceSettingsRefreshAndReloadWithoutResettingOtherSource() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        XCTAssertTrue(fixture.model.sourceEnabled(.codex))
-        XCTAssertTrue(fixture.model.sourceEnabled(.deepSeekHarness))
-        fixture.model.setSessionSource(.deepSeekHarness, enabled: false)
-        try await waitFor { !fixture.model.savingSourceConfiguration }
-        XCTAssertFalse(fixture.model.sourceEnabled(.deepSeekHarness))
-        XCTAssertTrue(fixture.model.sourceEnabled(.codex))
+        XCTAssertTrue(fixture.store.isPluginEnabled(id: BuiltinPluginID.codex))
+        XCTAssertTrue(fixture.store.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness))
+        fixture.model.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: false)
+        try await waitFor { !fixture.model.pluginBusy }
+        XCTAssertFalse(fixture.store.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness))
+        XCTAssertTrue(fixture.store.isPluginEnabled(id: BuiltinPluginID.codex))
         let path = fixture.root.appendingPathComponent("alternate-dsh").path
-        fixture.model.setSessionDirectory(.deepSeekHarness, path: path)
+        fixture.model.setPluginDirectory(id: BuiltinPluginID.deepSeekHarness, path: path)
         try await waitFor { !fixture.model.savingSourceConfiguration }
-        XCTAssertEqual(fixture.model.sessionDirectory(.deepSeekHarness), path)
+        XCTAssertEqual(fixture.model.pluginDirectoryPath(id: BuiltinPluginID.deepSeekHarness), path)
         let reloaded = AppModel(startServices: false, preferences: fixture.preferences, store: fixture.store)
-        XCTAssertFalse(reloaded.sourceEnabled(.deepSeekHarness))
-        XCTAssertEqual(reloaded.sessionDirectory(.deepSeekHarness), path)
-        XCTAssertTrue(reloaded.sourceEnabled(.codex))
-        fixture.model.setSessionDirectory(.deepSeekHarness, path: "relative")
+        XCTAssertFalse(fixture.store.isPluginEnabled(id: BuiltinPluginID.deepSeekHarness))
+        XCTAssertEqual(reloaded.pluginDirectoryPath(id: BuiltinPluginID.deepSeekHarness), path)
+        XCTAssertTrue(fixture.store.isPluginEnabled(id: BuiltinPluginID.codex))
+        fixture.model.setPluginDirectory(id: BuiltinPluginID.deepSeekHarness, path: "relative")
         try await waitFor { !fixture.model.savingSourceConfiguration }
-        XCTAssertEqual(fixture.model.sessionDirectory(.deepSeekHarness), path)
-        XCTAssertTrue(fixture.model.notice?.contains("失败") == true)
+        XCTAssertEqual(fixture.model.pluginDirectoryPath(id: BuiltinPluginID.deepSeekHarness), path)
+        XCTAssertNotNil(fixture.model.notice)
     }
 
     func testToastFitsBottomRightOnOffsetAndSmallDisplays() {

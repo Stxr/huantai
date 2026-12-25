@@ -2,9 +2,14 @@ import Foundation
 import Network
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class OrcaBridgeTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     func testOrcaOpenTargetValidatesAndNormalizesURLs() throws {
         let dataDir = URL(fileURLWithPath: "/tmp/orca-data", isDirectory: true)
         let canonical = dataDir.resolvingSymlinksInPath().standardizedFileURL.path

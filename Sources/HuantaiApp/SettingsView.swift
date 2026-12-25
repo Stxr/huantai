@@ -1,4 +1,5 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import SwiftUI
 
@@ -28,10 +29,15 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 28) {
             shortcuts
             general
+            PluginSettingsView(model: model)
             CLISettingsView()
-            taskHooks
+            if model.isExtensionPluginEnabled(BuiltinPluginID.taskHooks) {
+                taskHooks
+            }
             connections
-            FeishuBotSettingsView(manager: model.feishuBot)
+            if model.isExtensionPluginEnabled(BuiltinPluginID.feishuBot) {
+                FeishuBotSettingsView(manager: model.feishuBot)
+            }
             syncStatus
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,13 +94,14 @@ struct SettingsView: View {
                 }
             }
             if model.menuBarIconMode != .logo {
+                let quotaOptions = model.availableMenuBarQuotaOptions
                 card(padding: 0) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("菜单栏额度来源").font(.system(size: 12, weight: .medium))
                             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
-                        ForEach(QuotaTrackingSource.allCases) { source in
-                            menuBarQuotaSourceOption(source)
-                            if source != QuotaTrackingSource.allCases.last {
+                        ForEach(Array(quotaOptions.enumerated()), id: \.element.selection) { index, option in
+                            menuBarQuotaOptionRow(option)
+                            if index != quotaOptions.count - 1 {
                                 Divider().padding(.horizontal, 14)
                             }
                         }
@@ -125,17 +132,19 @@ struct SettingsView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func menuBarQuotaSourceOption(_ source: QuotaTrackingSource) -> some View {
-        let selected = model.menuBarQuotaSource == source
+    private func menuBarQuotaOptionRow(
+        _ option: (selection: QuotaTrackSelection, title: String, subtitle: String, symbol: String)
+    ) -> some View {
+        let selected = model.menuBarQuotaSelection == option.selection
         return Button {
-            model.setMenuBarQuotaSource(source)
+            model.setMenuBarQuotaSelection(option.selection)
         } label: {
             SettingsOptionRow(
-                symbol: source == .codex ? "terminal" : "sparkles",
-                title: source.title, subtitle: source.subtitle, selected: selected)
+                symbol: option.symbol,
+                title: option.title, subtitle: option.subtitle, selected: selected)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("菜单栏额度来源：\(source.title)")
+        .accessibilityLabel("菜单栏额度来源：\(option.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -274,24 +283,27 @@ struct SettingsView: View {
     }
 
     private var connections: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let localSourcePlugins = model.configurableLocalSourcePlugins
+        return VStack(alignment: .leading, spacing: 16) {
             sectionHeading("会话来源", subtitle: "管理本机目录和远端 SSH 连接。")
             card(padding: 0) {
                 VStack(spacing: 0) {
-                    ForEach(SessionSource.allCases, id: \.self) { source in
-                        sessionSourceRow(source)
-                        if source != SessionSource.allCases.last { Divider().padding(.horizontal, 14) }
+                    ForEach(Array(localSourcePlugins.enumerated()), id: \.element.id) { index, item in
+                        sessionSourceRow(item)
+                        if index != localSourcePlugins.count - 1 { Divider().padding(.horizontal, 14) }
                     }
                 }
             }
             Text("本机来源独立开关；目录修改后自动刷新。")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            card {
-                DisclosureGroup("远端 Codex") {
-                    RemoteConnectionsView(model: model, showsHeading: false).padding(.top, 12)
+            if model.isExtensionPluginEnabled(BuiltinPluginID.codexRemote) {
+                card {
+                    DisclosureGroup("远端 Codex") {
+                        RemoteConnectionsView(model: model, showsHeading: false).padding(.top, 12)
+                    }
+                    .font(.system(size: 12, weight: .medium))
                 }
-                .font(.system(size: 12, weight: .medium))
             }
         }
         .controlSize(.small)
@@ -363,27 +375,29 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("账户额度", systemImage: "chart.bar").font(.system(size: 12, weight: .medium))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Codex：\(model.snapshot.usage.status)").font(.system(size: 11)).foregroundStyle(
-                            .secondary
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                        Text("AGY：\(model.snapshot.usage.agy?.status ?? "未连接 AGY 额度")")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if model.snapshot.usage.providers.isEmpty {
+                            Text("未连接任何额度插件").font(.system(size: 11)).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(model.snapshot.usage.providers) { provider in
+                                Text("\(provider.name)：\(provider.status)")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                     Divider()
                     Toggle(
-                        "显示 Credits 今日安全线",
+                        "显示余额今日安全线",
                         isOn: Binding(
-                            get: { model.creditsLastDay != nil },
-                            set: { model.setCreditsLastDay($0 ? Date() : nil) }
+                            get: { model.balanceLastDay != nil },
+                            set: { model.setBalanceLastDay($0 ? Date() : nil) }
                         ))
-                    if let day = model.creditsLastDay {
+                    if let day = model.balanceLastDay {
                         DatePicker(
                             "最后可用日",
                             selection: Binding(
-                                get: { model.creditsLastDay ?? day },
-                                set: { model.setCreditsLastDay($0) }),
+                                get: { model.balanceLastDay ?? day },
+                                set: { model.setBalanceLastDay($0) }),
                             displayedComponents: .date)
                         Text("按每天首次读取的余额均分，包含今天和最后可用日。安全线当天固定，次日重新计算。")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -415,42 +429,40 @@ struct SettingsView: View {
         .controlSize(.small)
     }
 
-    private func sessionSourceRow(_ source: SessionSource) -> some View {
-        let path = model.sessionDirectory(source)
+    private func sessionSourceRow(_ item: LocalSourcePluginInfo) -> some View {
+        let path = model.pluginDirectoryPath(id: item.id)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let displayPath = path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
-        let symbol: String
-        switch source {
-        case .codex: symbol = "terminal"
-        case .deepSeekHarness: symbol = "sparkles"
-        case .orca: symbol = "macwindow"
-        }
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                model.setSessionSource(source, enabled: !model.sourceEnabled(source))
+                model.setPluginEnabled(id: item.id, enabled: !item.enabled)
             } label: {
                 SettingsOptionRow(
-                    symbol: symbol, title: source.title,
-                    subtitle: model.sourceEnabled(source) ? "已启用 · 只读会话索引" : "已关闭",
-                    selected: model.sourceEnabled(source))
+                    symbol: item.symbol, title: item.name,
+                    subtitle: item.id == BuiltinPluginID.alma
+                        ? (item.enabled ? "已启用 · 内置 Hooks" : "开启后自动注册 Alma 内置 Hooks")
+                        : (item.enabled ? "已启用 · 只读会话索引" : "已关闭"),
+                    selected: item.enabled)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(source.title) 会话来源")
-            .accessibilityAddTraits(model.sourceEnabled(source) ? .isSelected : [])
+            .accessibilityLabel("\(item.name) 会话来源")
+            .accessibilityAddTraits(item.enabled ? .isSelected : [])
             VStack(alignment: .leading, spacing: 8) {
                 Text(displayPath).font(.system(size: 10)).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(path)
-                HStack {
-                    Button("选择目录…") { model.chooseSessionDirectory(source) }
-                        .accessibilityLabel("选择 \(source.title) 数据目录")
-                    Button("恢复默认目录") { model.setSessionDirectory(source, path: nil) }
-                        .accessibilityLabel("恢复 \(source.title) 默认目录")
+                if item.supportsDirectoryPicker {
+                    HStack {
+                        Button("选择目录…") { model.choosePluginDirectory(id: item.id, title: item.name) }
+                            .accessibilityLabel("选择 \(item.name) 数据目录")
+                        Button("恢复默认目录") { model.setPluginDirectory(id: item.id, path: nil) }
+                            .accessibilityLabel("恢复 \(item.name) 默认目录")
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
                 }
-                .buttonStyle(.bordered).controlSize(.small)
             }
             .padding(.horizontal, 14).padding(.bottom, 14)
         }
-        .disabled(model.savingSourceConfiguration)
+        .disabled(model.savingSourceConfiguration || model.pluginBusy)
     }
 
     private var footer: some View {

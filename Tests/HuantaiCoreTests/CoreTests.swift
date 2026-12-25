@@ -2,9 +2,14 @@ import CSQLite
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class CoreTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     private var root: URL!
     private var codex: URL!
     private var index: URL!
@@ -29,7 +34,7 @@ final class CoreTests: XCTestCase {
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
 
     private func store() -> SessionStore {
-        SessionStore(
+        makeBuiltinStore(
             dataDirectory: index, codexDirectory: codex, botmuxDirectory: botmux,
             deepSeekHarnessDirectory: root.appendingPathComponent("dsh"),
             orcaDirectory: root.appendingPathComponent("orca"))
@@ -800,14 +805,15 @@ final class CoreTests: XCTestCase {
         try FileManager.default.removeItem(at: codex.appendingPathComponent("state_5.sqlite"))
         let instance = store()
         instance.remoteScanner = RemoteCodexScanner { _ in throw HuantaiError.sourceUnavailable("测试断线") }
-        try instance.setRemoteTarget(RemoteTarget(id: "remote", name: "测试远端", host: "nobody@invalid.example"))
+        try CodexRemoteSessionPlugin.saveTarget(
+            RemoteTarget(id: "remote", name: "测试远端", host: "nobody@invalid.example"), in: instance)
         let snapshot = try instance.refresh()
         XCTAssertTrue(snapshot.sessions.isEmpty)
         XCTAssertTrue(snapshot.sources[0].status.contains("未连接"))
         XCTAssertTrue(snapshot.sources[1].status.contains("未连接"))
         XCTAssertThrowsError(
-            try instance.setRemoteTarget(
-                RemoteTarget(id: "unsafe", name: "unsafe", host: "host;touch /tmp/unwanted")))
+            try CodexRemoteSessionPlugin.saveTarget(
+                RemoteTarget(id: "unsafe", name: "unsafe", host: "host;touch /tmp/unwanted"), in: instance))
     }
 
     func testOfficialUsageImportUsesDurationAndUnixSecondsAndNullIsNotZero() throws {
@@ -816,18 +822,19 @@ final class CoreTests: XCTestCase {
             {"result":{"rateLimits":{"primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":1791240000},"secondary":null},"rateLimitsByLimitId":{"codex":{"primary":null,"secondary":{"usedPercent":48,"windowDurationMins":10080,"resetsAt":1791240000}}},"rateLimitResetCredits":{"availableCount":"2","credits":[]},"accountId":"SYNTHETIC_ACCOUNT_DO_NOT_PERSIST"}}
             """.utf8)
         let result = try UsageSnapshotImporter.decode(payload, importedAt: date("2026-01-01T00:00:00Z"))
-        XCTAssertEqual(result.weekly?.usedPercent, 48)
-        XCTAssertEqual(result.weekly?.windowDurationMins, 10080)
-        XCTAssertEqual(result.weekly?.resetsAt.timeIntervalSince1970, 1_791_240_000)
-        XCTAssertEqual(result.resetCount, 2)
+        let track = try XCTUnwrap(result.tracks.first)
+        XCTAssertEqual(track.primaryWindow?.usedPercent, 48)
+        XCTAssertEqual(track.primaryWindow?.windowDurationMins, 10080)
+        XCTAssertEqual(track.primaryWindow?.resetsAt.timeIntervalSince1970, 1_791_240_000)
+        XCTAssertEqual(track.resetCount, 2)
         XCTAssertThrowsError(
             try UsageSnapshotImporter.decode(
                 Data(
                     "{\"rateLimits\":{\"primary\":null,\"secondary\":null},\"rateLimitResetCredits\":null}"
                         .utf8)))
         let unknown = UsageSummary()
-        XCTAssertNil(unknown.weekly)
-        XCTAssertNil(unknown.resetCount)
+        XCTAssertTrue(unknown.providers.isEmpty)
+        XCTAssertNil(unknown.resetCardSummary().count)
     }
 
     func testBudgetAndForecastHaveDefinedUnitsAndStaleWindowsNoMarkers() {

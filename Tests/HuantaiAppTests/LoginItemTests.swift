@@ -1,4 +1,6 @@
 import Foundation
+import HuantaiBuiltinPlugins
+import HuantaiCore
 import ServiceManagement
 import XCTest
 
@@ -104,13 +106,21 @@ final class LoginItemTests: XCTestCase {
             ])
         let relaunched = AppLaunchConfiguration.store(preferences: preferences, environment: [:])
         XCTAssertEqual(relaunched.dataDirectory, configured.dataDirectory)
-        XCTAssertEqual(relaunched.codexDirectory, configured.codexDirectory)
-        XCTAssertEqual(relaunched.botmuxDirectory, configured.botmuxDirectory)
-        XCTAssertEqual(relaunched.deepSeekHarnessDirectory, configured.deepSeekHarnessDirectory)
+        XCTAssertEqual(
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.codex, in: relaunched),
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.codex, in: configured))
+        XCTAssertEqual(
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.botmux, in: relaunched),
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.botmux, in: configured))
+        XCTAssertEqual(
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.deepSeekHarness, in: relaunched),
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.deepSeekHarness, in: configured))
         let overridden = AppLaunchConfiguration.store(
             preferences: preferences, environment: ["HUANTAI_HOME": "/fixture/new-state"])
         XCTAssertEqual(overridden.dataDirectory.path, "/fixture/new-state")
-        XCTAssertEqual(overridden.codexDirectory, configured.codexDirectory)
+        XCTAssertEqual(
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.codex, in: overridden),
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.codex, in: configured))
     }
 
     func testSyntheticLaunchDoesNotPersistDirectoriesOrReuseProductionConfiguration() throws {
@@ -127,7 +137,7 @@ final class LoginItemTests: XCTestCase {
             preferences: preferences, environment: ["HUANTAI_TEST_MODE": "1"])
         XCTAssertNotEqual(clean.dataDirectory.path, "/fixture/real-state")
         XCTAssertNotEqual(
-            clean.deepSeekHarnessDirectory.path,
+            AppModel.resolvePluginDirectory(id: BuiltinPluginID.deepSeekHarness, in: clean),
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dsh").path)
     }
 }

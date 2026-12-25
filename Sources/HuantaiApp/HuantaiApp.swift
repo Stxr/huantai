@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Darwin
+import HuantaiBuiltinPlugins
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
@@ -208,6 +209,7 @@ struct HuantaiApplication {
     static func main() {
         // Ignore SIGPIPE so writing to a closed child pipe or socket returns EPIPE instead of silently killing the app.
         signal(SIGPIPE, SIG_IGN)
+        BuiltinPlugins.installAsDefault()
         if CommandLine.arguments.contains("--huantai-codex-hook") {
             let data = (try? FileHandle.standardInput.read(upToCount: 4 * 1024 * 1024)) ?? Data()
             CodexHookInstallation.receive(arguments: CommandLine.arguments, input: data)

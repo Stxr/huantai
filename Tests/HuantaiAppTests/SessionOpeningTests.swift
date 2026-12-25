@@ -1,10 +1,15 @@
 import AppKit
+import HuantaiBuiltinPlugins
 import HuantaiCore
 import XCTest
 
 @testable import HuantaiApp
 
 final class SessionOpeningTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     @MainActor
     func testRapidSeventhFirstBackRequestsResolveAgainstCompletedOpens() async throws {
         let name = "huantai.navigation.fixture." + UUID().uuidString

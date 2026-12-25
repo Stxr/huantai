@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiCore
 
 /// One in-flight read per target. Network work never runs under SessionStore's file lock.
 final class RemoteCodexScanner: @unchecked Sendable {

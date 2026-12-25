@@ -3,9 +3,14 @@ import SwiftUI
 import XCTest
 
 @testable import HuantaiApp
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class RemoteSettingsTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     @MainActor
     func testSettingsSaveEditRemoveStayIndependentOfLocalSources() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -13,49 +18,51 @@ final class RemoteSettingsTests: XCTestCase {
         let suite = "huantai.remote-settings." + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
-        let store = SessionStore(
-            dataDirectory: directory, codexDirectory: directory.appendingPathComponent("codex"),
+        let registry = BuiltinPlugins.makeDefaultRegistry(
+            codexDirectory: directory.appendingPathComponent("codex"),
             botmuxDirectory: directory.appendingPathComponent("botmux"),
             deepSeekHarnessDirectory: directory.appendingPathComponent("dsh"))
+        let store = SessionStore(dataDirectory: directory, registry: registry)
         store.remoteScanner = RemoteCodexScanner { _ in [] }
-        try store.setSessionSource(.codex, enabled: false)
-        try store.setSessionSource(.deepSeekHarness, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.codex, enabled: false)
+        try store.setPluginEnabled(id: BuiltinPluginID.deepSeekHarness, enabled: false)
         let model = AppModel(startServices: false, preferences: preferences, store: store)
         model.saveRemoteTarget(id: nil, name: " 自定义远端 ", host: " example ", root: "/srv/custom-codex")
         try await waitForSave(model)
-        let target = try XCTUnwrap(model.sourceConfiguration.remoteTargets.first)
+        let target = try XCTUnwrap(model.remoteTargets.first)
         XCTAssertFalse(target.botmuxEnabled)
         XCTAssertEqual(target.name, "自定义远端")
         XCTAssertEqual(target.host, "example")
         XCTAssertEqual(target.sessionRoot, "/srv/custom-codex")
-        XCTAssertFalse(model.sourceConfiguration.codexEnabled)
-        XCTAssertNil(model.sourceConfiguration.codexHome)
+        XCTAssertFalse(store.isPluginEnabled(id: BuiltinPluginID.codex))
+        XCTAssertNil(try store.pluginOptions(id: BuiltinPluginID.codex)["home"])
         model.saveRemoteTarget(
             id: target.id, name: "已编辑", host: "another", root: "~/custom", botmuxRoot: "/custom/botmux")
         try await waitForSave(model)
-        XCTAssertEqual(model.sourceConfiguration.remoteTargets.first?.botmuxRoot, "/custom/botmux")
-        XCTAssertEqual(model.sourceConfiguration.remoteTargets.count, 1)
-        XCTAssertEqual(model.sourceConfiguration.remoteTargets.first?.host, "another")
-        XCTAssertEqual(try store.configuration().remoteTargets.first?.sessionRoot, "~/custom")
-        XCTAssertTrue(model.sourceConfiguration.remoteTargets[0].botmuxEnabled)
+        XCTAssertEqual(model.remoteTargets.first?.botmuxRoot, "/custom/botmux")
+        XCTAssertEqual(model.remoteTargets.count, 1)
+        XCTAssertEqual(model.remoteTargets.first?.host, "another")
+        XCTAssertEqual(CodexRemoteSessionPlugin.targets(in: store).first?.sessionRoot, "~/custom")
+        XCTAssertTrue(model.remoteTargets[0].botmuxEnabled)
         model.saveRemoteTarget(
             id: target.id, name: "已编辑", host: "another", root: "~/custom",
             botmuxRoot: "", botmuxEnabled: false)
         try await waitForSave(model)
-        XCTAssertFalse(model.sourceConfiguration.remoteTargets[0].botmuxEnabled)
+        XCTAssertFalse(model.remoteTargets[0].botmuxEnabled)
         model.removeRemoteTarget(id: target.id)
         try await waitForSave(model)
-        XCTAssertTrue(model.sourceConfiguration.remoteTargets.isEmpty)
-        XCTAssertFalse(model.sourceConfiguration.codexEnabled)
+        XCTAssertTrue(model.remoteTargets.isEmpty)
+        XCTAssertFalse(store.isPluginEnabled(id: BuiltinPluginID.codex))
     }
 
     @MainActor
     func testRemoteEditorFitsNarrowSettingsAndRendersPreview() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SessionStore(dataDirectory: directory)
-        try store.setRemoteTarget(
-            RemoteTarget(id: "fixture", name: "合成远端", host: "user@example", sessionRoot: "/srv/codex"))
+        let store = SessionStore(dataDirectory: directory, registry: BuiltinPlugins.makeDefaultRegistry())
+        try CodexRemoteSessionPlugin.saveTarget(
+            RemoteTarget(id: "fixture", name: "合成远端", host: "user@example", sessionRoot: "/srv/codex"),
+            in: store)
         let model = AppModel(startServices: false, store: store)
         let view = RemoteConnectionsView(model: model).padding(16).frame(width: 366)
         let controller = NSHostingController(rootView: view)

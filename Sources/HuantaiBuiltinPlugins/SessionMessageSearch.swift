@@ -1,4 +1,5 @@
 import Foundation
+import HuantaiCore
 
 /// Streams from the beginning, including archived histories and valid final lines without a newline.
 /// Tool output, instructions, reasoning and progress messages are not search documents.
@@ -37,9 +38,12 @@ enum SessionMessageSearch {
     }
 
     static func matches(_ query: String, line: Data) -> Bool {
-        let mayBeSentMessage = line.range(of: Data("\"item_completed\"".utf8)) != nil
+        let mayBeSentMessage =
+            line.range(of: Data("\"item_completed\"".utf8)) != nil
             && line.range(of: Data("botmux".utf8)) != nil
-        guard mayBeSentMessage || messageMarkers.contains(where: { line.range(of: $0) != nil }) else { return false }
+        guard mayBeSentMessage || messageMarkers.contains(where: { line.range(of: $0) != nil }) else {
+            return false
+        }
         guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
             return false
         }
@@ -52,17 +56,22 @@ enum SessionMessageSearch {
         if type == "response_item", payload["type"] as? String == "message" {
             let role = payload["role"] as? String
             let phase = payload["phase"] as? String
-            if role == "user" || (role == "assistant" && (phase == nil || phase == "final_answer" || phase == "final")) {
+            if role == "user"
+                || (role == "assistant" && (phase == nil || phase == "final_answer" || phase == "final"))
+            {
                 return [contentText(payload["content"])]
             }
         }
         if type == "event_msg" {
             if let sent = BotmuxSentMessage.text(in: payload) { return [sent] }
             if payload["type"] as? String == "user_message" { return [payload["message"] as? String ?? ""] }
-            if payload["type"] as? String == "task_complete" { return [payload["last_agent_message"] as? String ?? ""] }
+            if payload["type"] as? String == "task_complete" {
+                return [payload["last_agent_message"] as? String ?? ""]
+            }
         }
         if type == "user/message" || type == "assistant/message",
-            let data = event["data"] as? [String: Any] {
+            let data = event["data"] as? [String: Any]
+        {
             let message = data["message"] as? [String: Any] ?? data
             return [contentText(message["content"])]
         }
@@ -72,7 +81,9 @@ enum SessionMessageSearch {
     private static func contentText(_ value: Any?) -> String {
         if let text = value as? String { return text }
         return (value as? [[String: Any]] ?? []).compactMap { part -> String? in
-            guard [nil, "text", "input_text", "output_text"].contains(part["type"] as? String) else { return nil }
+            guard [nil, "text", "input_text", "output_text"].contains(part["type"] as? String) else {
+                return nil
+            }
             return part["text"] as? String
         }.joined(separator: "\n")
     }

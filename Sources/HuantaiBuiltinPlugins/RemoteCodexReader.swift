@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import HuantaiCore
 
 /// Executes a fixed read-only program; target paths travel as JSON, never shell syntax.
 struct RemoteCodexReader {
@@ -34,10 +35,15 @@ struct RemoteCodexReader {
         _ target: RemoteTarget, query: String, isCancelled: @escaping () -> Bool
     ) throws -> SessionSearchResult {
         try validate(target)
-        let arguments = try JSONEncoder().encode(["root": target.sessionRoot, "query": query]).base64EncodedString()
-        let program = "import base64, json\nargs = json.loads(base64.b64decode('\(arguments)'))\n"
+        let arguments = try JSONEncoder().encode(["root": target.sessionRoot, "query": query])
+            .base64EncodedString()
+        let program =
+            "import base64, json\nargs = json.loads(base64.b64decode('\(arguments)'))\n"
             + RemoteSessionSearchProgram.script
-        struct Result: Decodable { var ids: [String]; var unreadable: Int }
+        struct Result: Decodable {
+            var ids: [String]
+            var unreadable: Int
+        }
         let result = try JSONDecoder().decode(
             Result.self, from: run(program, target: target, timeout: 120, isCancelled: isCancelled))
         return SessionSearchResult(
@@ -132,7 +138,8 @@ struct RemoteCodexReader {
                 source: routes.isEmpty ? "Codex" : "Botmux", machine: target.name,
                 lastAIReplyAt: $0.reply.map { Date(timeIntervalSince1970: $0) },
                 lastAIReplyPreview: $0.preview.map { String($0.prefix(320)) },
-                openURL: routes.isEmpty ? SourceOpening.codexURL(sessionID: $0.id, remoteHost: target.host) : opening.url,
+                openURL: routes.isEmpty
+                    ? SourceOpening.codexURL(sessionID: $0.id, remoteHost: target.host) : opening.url,
                 openUnavailableReason: routes.isEmpty
                     ? nil : opening.reason,
                 tokenUsage: $0.tokenUsage)

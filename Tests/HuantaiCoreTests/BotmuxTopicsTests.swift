@@ -1,9 +1,14 @@
 import Foundation
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class BotmuxTopicsTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        BuiltinPlugins.installAsDefault()
+    }
     func testOnlyRequestedValidIDsAreCached() throws {
         let data = Data(
             #"{"data":{"messages":[{"message_id":"om_root","thread_id":"omt_topic","body":"PRIVATE"},{"message_id":"om_other","thread_id":"omt_other"},{"message_id":"om_bad","thread_id":"om_not_topic"}]}}"#

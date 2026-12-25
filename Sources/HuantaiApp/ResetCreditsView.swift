@@ -3,21 +3,27 @@ import SwiftUI
 
 struct ResetCreditsBadge: View {
     let usage: UsageSummary
+    var preferredProviderID: String? = nil
     private static let availableColor = Color(red: 22 / 255, green: 115 / 255, blue: 71 / 255)
 
-    static func isExpiringSoon(_ usage: UsageSummary, now: Date) -> Bool {
-        guard let count = usage.resetCount, count > 0 else { return false }
+    static func isExpiringSoon(
+        _ usage: UsageSummary, preferredProviderID: String? = nil, now: Date
+    ) -> Bool {
+        let summary = usage.resetCardSummary(preferredProviderID: preferredProviderID)
+        guard let count = summary.count, count > 0 else { return false }
         let deadline = now.addingTimeInterval(3 * 24 * 60 * 60)
-        return (usage.resetCredits ?? []).prefix(count).contains { credit in
+        return (summary.credits ?? []).prefix(count).contains { credit in
             guard credit.expirationKnown, let expiry = credit.expiresAt else { return false }
             return expiry > now && expiry <= deadline
         }
     }
 
     var body: some View {
-        if let count = usage.resetCount, count > 0 {
+        let summary = usage.resetCardSummary(preferredProviderID: preferredProviderID)
+        if let count = summary.count, count > 0 {
             TimelineView(.periodic(from: .now, by: 60)) { context in
-                let expiringSoon = Self.isExpiringSoon(usage, now: context.date)
+                let expiringSoon = Self.isExpiringSoon(
+                    usage, preferredProviderID: preferredProviderID, now: context.date)
                 Text("\(count)")
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(.white)
@@ -33,15 +39,17 @@ struct ResetCreditsBadge: View {
 
 struct ResetCreditsView: View {
     let usage: UsageSummary
+    var preferredProviderID: String? = nil
 
     var body: some View {
+        let summary = usage.resetCardSummary(preferredProviderID: preferredProviderID)
         VStack(alignment: .leading, spacing: 5) {
             Label(
-                usage.resetCount.map { "重置卡 \($0) 张" } ?? "重置卡未连接", systemImage: "ticket"
+                summary.count.map { "重置卡 \($0) 张" } ?? "重置卡未连接", systemImage: "ticket"
             )
             .font(.system(size: 10, weight: .medium))
-            if let count = usage.resetCount, count > 0 {
-                if let credits = usage.resetCredits {
+            if let count = summary.count, count > 0 {
+                if let credits = summary.credits {
                     let visible = Array(credits.prefix(count))
                     if !visible.isEmpty {
                         ScrollView {

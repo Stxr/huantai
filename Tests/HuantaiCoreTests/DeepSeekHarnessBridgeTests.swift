@@ -3,6 +3,7 @@ import Foundation
 import Network
 import XCTest
 
+@testable import HuantaiBuiltinPlugins
 @testable import HuantaiCore
 
 final class DeepSeekHarnessBridgeTests: XCTestCase {
