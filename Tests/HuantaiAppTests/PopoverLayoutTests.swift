@@ -196,4 +196,33 @@ final class PopoverLayoutTests: XCTestCase {
             try png.write(to: directory.appendingPathComponent("settings-\(theme)-continuous.png"))
         }
     }
+
+    @MainActor
+    func testQuotaSourceSwitcherHugsContentWhenTabsFitAndScrollsWhenOverflowing() {
+        let compactView = QuotaSummaryView(
+            usage: UsageSummary(),
+            balanceLastDay: nil,
+            selectedProviderID: "ark-agent-plan",
+            activeProviderTabs: [
+                ("codex-quota", "Codex"),
+                ("agy-quota", "AGY"),
+                ("ark-agent-plan", "Ark Plan"),
+            ],
+            onSelectProvider: { _ in }
+        )
+        let compactController = NSHostingController(rootView: compactView.sourceSwitcher)
+        let compactSize = compactController.sizeThatFits(in: NSSize(width: 300, height: 40))
+        XCTAssertLessThan(compactSize.width, 220, "少量额度标签时胶囊应贴合内容宽度，不应横向撑满剩余空间")
+
+        let overflowingView = QuotaSummaryView(
+            usage: UsageSummary(),
+            balanceLastDay: nil,
+            selectedProviderID: "p1",
+            activeProviderTabs: (1...8).map { ("p\($0)", "Provider \($0)") },
+            onSelectProvider: { _ in }
+        )
+        let overflowController = NSHostingController(rootView: overflowingView.sourceSwitcher)
+        let overflowSize = overflowController.sizeThatFits(in: NSSize(width: 240, height: 40))
+        XCTAssertLessThanOrEqual(overflowSize.width, 240.5, "大量额度标签超出宽度时应回退到横向滚动，不越界")
+    }
 }

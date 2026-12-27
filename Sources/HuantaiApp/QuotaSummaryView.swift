@@ -38,6 +38,8 @@ struct QuotaSummaryView: View {
             Text(titleText)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
             if tabs.count > 1 {
                 sourceSwitcher
             }
@@ -47,42 +49,64 @@ struct QuotaSummaryView: View {
                     Text("剩余 \(percent(primary.remainingPercent))")
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 } else if provider.tracks.isEmpty {
-                    Text("未连接").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("未连接")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             } else {
-                Text("未连接").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("未连接")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
     }
 
-    private var sourceSwitcher: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(tabs, id: \.id) { tab in
-                    let active = effectiveProviderID == tab.id
-                    Button {
-                        onSelectProvider(tab.id)
-                    } label: {
-                        Text(tab.name)
-                            .font(.system(size: 10, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? .primary : .secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(
-                                active ? Color.accentColor.opacity(0.18) : Color.clear,
-                                in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("切换额度来源：\(tab.name)")
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .accessibilityIdentifier("quota-tab-\(tab.id)")
+    var sourceSwitcher: some View {
+        ViewThatFits(in: .horizontal) {
+            switcherButtons
+                .padding(2)
+                .background(.quaternary, in: Capsule())
+            ScrollView(.horizontal, showsIndicators: false) {
+                switcherButtons
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(2)
+            .background(.quaternary, in: Capsule())
+            .clipShape(Capsule())
+        }
+    }
+
+    private var switcherButtons: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs, id: \.id) { tab in
+                let active = effectiveProviderID == tab.id
+                Button {
+                    onSelectProvider(tab.id)
+                } label: {
+                    Text(tab.name)
+                        .font(.system(size: 10, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            active ? Color.accentColor.opacity(0.18) : Color.clear,
+                            in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换额度来源：\(tab.name)")
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityIdentifier("quota-tab-\(tab.id)")
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(2)
-        .background(.quaternary, in: Capsule())
     }
 
     private func providerContent(_ provider: QuotaProviderSnapshot?) -> some View {
