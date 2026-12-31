@@ -17,3 +17,5 @@ typedef enum { PET_REJECTED = -1, PET_DUPLICATE = 0, PET_APPLIED = 1 } pet_resul
 bool pet_parse_u64(const char *text, uint64_t *value);
 pet_result_t pet_apply(pet_state_t *state, const pet_state_t *incoming);
 unsigned pet_species(unsigned family, unsigned level);
+unsigned pet_growth_level(uint64_t total);
+unsigned pet_growth_progress(uint64_t total);

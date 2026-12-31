@@ -73,8 +73,13 @@ pet_message_t pet_decode_extended(const char *line, size_t length, pet_state_t *
     if (!strcmp(type->valuestring, "capture")) { result = PET_MESSAGE_CAPTURE; goto done; }
     if (!strcmp(type->valuestring, "input")) {
         unsigned button, event;
-        if (!control || !number(object,"button",2,&button) || !number(object,"event",3,&event) || event < 1) goto done;
+        if (!control || !number(object,"button",2,&button) || !number(object,"event",3,&event)) goto done;
         control->button = button; control->event = event; result = PET_MESSAGE_INPUT; goto done;
+    }
+    if (!strcmp(type->valuestring, "idle_test")) {
+        unsigned elapsed;
+        if (!control || !number(object,"elapsed_ms",1800000,&elapsed)) goto done;
+        control->elapsed_ms=elapsed; result=PET_MESSAGE_IDLE_TEST; goto done;
     }
     if (!strcmp(type->valuestring, "action_result")) {
         unsigned code;

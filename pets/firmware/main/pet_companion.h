@@ -11,4 +11,4 @@ typedef struct {
     char reset_text[24];
     pet_session_t sessions[3];
 } pet_companion_t;
-typedef struct { char request[33]; uint8_t code, button, event; } pet_control_t;
+typedef struct { char request[33]; uint8_t code, button, event; uint32_t elapsed_ms; } pet_control_t;

@@ -1,0 +1,25 @@
+{
+  "firmware": "0.5.0",
+  "input_method": "USB PRESS/CLICK/DOUBLE/LONG diagnostic events use the same worker and pure idle policy; physical button feel unverified",
+  "timer_test_method": "Boundary host tests plus USB simulated elapsed milliseconds; no claim of real 30-minute wait",
+  "legacy_player_and_brightness_mic_preserved": "PASS",
+  "offline_growth_recalculated_and_default_30_minutes": "PASS",
+  "30_minute_boundary_panel_off_pwm_zero_and_mic_paused": "PASS",
+  "all_three_buttons_wake_without_game_action": "PASS",
+  "never_standby_and_sampling_continues": "PASS",
+  "5_minute_boundary_and_wake_consumed": "PASS",
+  "nondefault_5_minutes_survives_hardware_reset": "PASS",
+  "1B_10B_species_boundaries_and_100B_level12": "PASS",
+  "100B_header_capture": "growth-header-device.png; synthetic counters",
+  "production_adoption_intake_and_epoch_restored": "PASS",
+  "final_30_minutes_saved_and_survives_hardware_reset": "PASS",
+  "microphone_resumes_after_repeated_suspend_wake": "PASS",
+  "free_heap": 52308,
+  "mic_stack_free": 1904,
+  "panic_lines": 0,
+  "unverified": [
+    "Physical button feel",
+    "Panel luminance and battery current",
+    "Real 30-minute elapsed wall clock"
+  ]
+}

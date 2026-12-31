@@ -1,0 +1,10 @@
+{
+  "growth_rules_version": 2,
+  "level12_threshold": 100000000000,
+  "owner_epoch_family_source_transport_preserved": "PASS",
+  "all_existing_meal_rows_preserved": "PASS",
+  "level_recomputed_from_real_intake": "PASS",
+  "production_ble_owner_authenticated_and_fresh_snapshot_ack": "PASS",
+  "host_and_device_adoption_locked": "PASS",
+  "private_values_retained_in_public_evidence": false
+}

@@ -66,19 +66,19 @@
   },
   "pet_firmware": {
     "build": "PASS",
-    "host_tests": "PASS (20 Python tests, pure model/protocol/game and adaptive-sound tests)",
-    "host_python_test_count": 20,
+    "host_tests": "22 Python tests plus pure C model/protocol/game/preferences/idle/sound tests: PASS",
+    "host_python_test_count": 22,
     "device_tests": "PASS for protocol, game event injection, actual framebuffer, native current-task opening, BLE companion and save preservation",
     "idf_version": "5.5.3",
-    "full_bin_sha256": "bc86d88e86f2102e9e2156fa4ae0f23c071711c6e7feb90e35e766dd43a046e0",
-    "full_bin_size": 6507440,
-    "app_elf_sha256": "e941d9d720979997cf1b37e9793a1d9b3d3187a4f40a6f9f3595d4ef530a607b",
+    "full_bin_sha256": "5e4224b78a4d02d70dd70262f8226b76ffe766e8a6ab260b2c81af70ae072c7c",
+    "full_bin_size": 6511840,
+    "app_elf_sha256": "7d25c25f19c260e62688d45091445065bb16f0336e5b4bd3b5144db6ffc30df2",
     "write_offset": "0x10000",
     "write_verification": "PASS",
     "full_chip_erase": false,
     "device_protocol": {
       "hello_snapshot_ack": "PASS",
-      "mappings": 72,
+      "mappings": "Historical complete 72-level/species matrix plus current 1B/10B/100B board boundaries; current pure C covers all 72 species mappings",
       "duplicate_and_stale_seq": "PASS",
       "malformed_and_oversized_recovery": "PASS",
       "nvs_saved": "PASS",
@@ -101,31 +101,35 @@
       "footer_inside_rounded_corners": "PASS",
       "name_and_level_row": "PASS",
       "no_persistent_lock_hint": "PASS",
-      "daily_and_total_on_one_line": "PASS",
+      "daily_and_total_on_one_line": "REMOVED; cumulative moved to header",
       "scale_range": [
         1.5,
         1.5703125
       ],
       "quiet_idle_frame": 0,
       "new_capture_visual_review": "PASS",
-      "header": "connection left, real battery right, name in level row only",
+      "header": "connection left; coin icon plus compact lifetime intake left of battery; today intake alone below pet",
       "battery_percent_rendered": "PASS",
       "header_capture_review": "PASS",
-      "three_tier_settings": "PASS"
+      "three_tier_settings": "PASS",
+      "growth_header_100B_capture_and_review": "PASS; synthetic values in growth-header-device.png"
     },
     "unverified": [
       "Physical button double/long press timing and feel",
       "Physical panel brightness/color",
-      "Power loss (hardware reset and compatible update tested)"
+      "Power loss (hardware reset and compatible update tested)",
+      "Physical button feel",
+      "Panel luminance and battery current",
+      "Real 30-minute elapsed wall clock"
     ],
-    "version": "0.4.2",
-    "flashed_app_sha256": "29aea6e2d205271730c7e48997f61bbcdf49eddf67fb67a69744cbc37d67d399",
+    "version": "0.5.0",
+    "flashed_app_sha256": "01173c357f71d060c0ca89e20f8d19e774339c9d19d9b89c798966b55e4c657a",
     "write_mode": "verified compatible application only",
     "nvs_preserved": "PASS",
     "ble_key_preserved": "PASS",
     "player_adoption_preserved": "PASS",
-    "archive": "firmware/build/firmware/bc86d88e86f2102e9e2156fa4ae0f23c071711c6e7feb90e35e766dd43a046e0",
-    "latest_device_test_scope": "three-tier settings, PWM readback, detector tier, settings rendering, non-default and default hardware reset persistence, unchanged player state"
+    "archive": "firmware/build/firmware/5e4224b78a4d02d70dd70262f8226b76ffe766e8a6ab260b2c81af70ae072c7c",
+    "latest_device_test_scope": "slow growth phase boundaries, standby and actual display/microphone control, consumed wake gesture, hardware-reset preference persistence, 100B compact header and original intake restoration"
   },
   "research_checks": {
     "python_syntax": "PASS",
@@ -151,8 +155,8 @@
     "companion_received_by_board": "PASS",
     "adopted_choice_locked": "PASS",
     "microphone_ready": "PASS",
-    "final_ble_synced": "PASS",
-    "latest_verified_firmware": "0.4.2",
+    "final_ble_synced": "PASS; fresh ACK matches current host seq after owner authentication",
+    "latest_verified_firmware": "0.5.0",
     "battery_percent_valid": "PASS"
   },
   "pokemon": {
@@ -165,7 +169,12 @@
     ],
     "mew_evolves": false,
     "data_commit": "02a8d9dd1b1a4e102b8b32d786d17017e8c9769a",
-    "sprites_commit": "a3a1432e688ea028f12c51371d5253037cb9f17b"
+    "sprites_commit": "a3a1432e688ea028f12c51371d5253037cb9f17b",
+    "level12_tokens": 100000000000,
+    "species_token_boundaries": [
+      1000000000,
+      10000000000
+    ]
   },
   "web_tests": {
     "desktop": "PASS",
@@ -491,5 +500,74 @@
     "default_brightness": "medium / 40%",
     "default_mic_threshold": "low / more sensitive",
     "standalone_ble_regression": "NOT_COMPLETED: preflight auth notification timed out; production owner auth and fresh snapshot ACK PASS"
+  },
+  "device_growth_standby": {
+    "firmware_version": "0.5.0",
+    "archive": "firmware/build/firmware/5e4224b78a4d02d70dd70262f8226b76ffe766e8a6ab260b2c81af70ae072c7c",
+    "full_bin_sha256": "5e4224b78a4d02d70dd70262f8226b76ffe766e8a6ab260b2c81af70ae072c7c",
+    "matching_elf_sha256": "7d25c25f19c260e62688d45091445065bb16f0336e5b4bd3b5144db6ffc30df2",
+    "build": "PASS; complete ESP-IDF 5.5.3 gate and retained archive verification",
+    "host_tests": "PASS; 22 Python tests plus pure C tests, old-ledger and two-byte preference migration",
+    "device_tests": {
+      "firmware": "0.5.0",
+      "input_method": "USB PRESS/CLICK/DOUBLE/LONG diagnostic events use the same worker and pure idle policy; physical button feel unverified",
+      "timer_test_method": "Boundary host tests plus USB simulated elapsed milliseconds; no claim of real 30-minute wait",
+      "legacy_player_and_brightness_mic_preserved": "PASS",
+      "offline_growth_recalculated_and_default_30_minutes": "PASS",
+      "30_minute_boundary_panel_off_pwm_zero_and_mic_paused": "PASS",
+      "all_three_buttons_wake_without_game_action": "PASS",
+      "never_standby_and_sampling_continues": "PASS",
+      "5_minute_boundary_and_wake_consumed": "PASS",
+      "nondefault_5_minutes_survives_hardware_reset": "PASS",
+      "1B_10B_species_boundaries_and_100B_level12": "PASS",
+      "100B_header_capture": "growth-header-device.png; synthetic counters",
+      "production_adoption_intake_and_epoch_restored": "PASS",
+      "final_30_minutes_saved_and_survives_hardware_reset": "PASS",
+      "microphone_resumes_after_repeated_suspend_wake": "PASS",
+      "free_heap": 52308,
+      "mic_stack_free": 1904,
+      "panic_lines": 0,
+      "unverified": [
+        "Physical button feel",
+        "Panel luminance and battery current",
+        "Real 30-minute elapsed wall clock"
+      ]
+    },
+    "runtime_tests": {
+      "growth_rules_version": 2,
+      "level12_threshold": 100000000000,
+      "owner_epoch_family_source_transport_preserved": "PASS",
+      "all_existing_meal_rows_preserved": "PASS",
+      "level_recomputed_from_real_intake": "PASS",
+      "production_ble_owner_authenticated_and_fresh_snapshot_ack": "PASS",
+      "host_and_device_adoption_locked": "PASS",
+      "private_values_retained_in_public_evidence": false
+    },
+    "write_policy": "Application only at 0x10000; identical partition table and compatible C3 image-header bounds. Existing bootloader retained; bootloader bytes differed between builds. NVS not included in flash write.",
+    "standby_options_ms": [
+      300000,
+      1800000,
+      0
+    ],
+    "default_standby_ms": 1800000,
+    "growth_thresholds": [
+      0,
+      250000000,
+      500000000,
+      750000000,
+      1000000000,
+      3250000000,
+      5500000000,
+      7750000000,
+      10000000000,
+      40000000000,
+      70000000000,
+      100000000000
+    ],
+    "unverified": [
+      "Physical button feel",
+      "Panel luminance and battery current",
+      "Real 30-minute elapsed wall clock"
+    ]
   }
 }

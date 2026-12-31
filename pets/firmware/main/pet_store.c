@@ -63,12 +63,14 @@ bool pet_store_preferences_load(pet_preferences_t *preferences)
     *preferences=pet_preferences_defaults();
     nvs_handle_t handle;
     if (nvs_open("token_pet",NVS_READONLY,&handle)!=ESP_OK) return false;
-    pet_preferences_t candidate;
+    pet_preferences_t candidate=pet_preferences_defaults();
     size_t length=sizeof(candidate);
     esp_err_t error=nvs_get_blob(handle,"preferences",&candidate,&length);
     nvs_close(handle);
-    if (error!=ESP_OK || length!=sizeof(candidate) || !pet_preferences_valid(&candidate)) return false;
-    *preferences=candidate; return true;
+    // 0.4.2 stored the first two bytes; keep brightness/mic and add 30-minute
+    // standby by default. A malformed record never becomes a valid setting.
+    if (error!=ESP_OK) return false;
+    return pet_preferences_decode(&candidate,length,preferences);
 }
 bool pet_store_preferences_save(const pet_preferences_t *preferences)
 {

@@ -81,15 +81,14 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.ledger.scan_file(self.path),20)
         self.assertEqual(self.snapshot()['pet_tokens_total'],20)
     def test_midnight_seq_persistence_and_twelve_levels(self):
-        self.ledger.configure(thresholds=list(range(12)))
-        self.ledger.initialize_baselines([]);append(self.path,event(11,11));self.ledger.scan_file(self.path)
+        self.ledger.initialize_baselines([]);append(self.path,event(100_000_000_000,100_000_000_000));self.ledger.scan_file(self.path)
         s=self.snapshot();self.assertEqual(s['level'],12)
         tomorrow=self.ledger.snapshot(datetime(2026,10,6,16,tzinfo=timezone.utc))
         self.assertEqual(tomorrow['tokens_today'],0);self.assertGreater(tomorrow['seq'],s['seq'])
-        self.ledger.configure(thresholds=[x*100 for x in range(12)])
+        with self.assertRaises(ValueError): self.ledger.configure(thresholds=[x*100 for x in range(12)])
         self.assertEqual(self.snapshot()['level'],12)
         epoch=s['epoch'];self.ledger.close();self.ledger=Ledger(self.root/'state.sqlite')
-        self.assertEqual(self.snapshot()['epoch'],epoch);self.assertEqual(self.snapshot()['pet_tokens_total'],11)
+        self.assertEqual(self.snapshot()['epoch'],epoch);self.assertEqual(self.snapshot()['pet_tokens_total'],100_000_000_000)
     def test_invalid_config_rolls_back_and_models_are_sanitized(self):
         for change in ({'family':6},{'source':'unknown'},{'thresholds':[0]*12},{'thresholds':list(range(11))}):
             with self.assertRaises(ValueError):self.ledger.configure(**change)

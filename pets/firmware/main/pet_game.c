@@ -8,6 +8,7 @@ pet_game_action_t pet_game_press(pet_game_t *g, unsigned button, unsigned event,
         if (event == 1 && button < 2) g->settings_page = (g->settings_page + (button ? 1 : PET_SETTINGS_COUNT-1)) % PET_SETTINGS_COUNT;
         if (event == 1 && button == 2 && g->settings_page==2) return PET_GAME_BRIGHTNESS;
         if (event == 1 && button == 2 && g->settings_page==3) return PET_GAME_MIC_THRESHOLD;
+        if (event == 1 && button == 2 && g->settings_page==4) return PET_GAME_STANDBY;
         return PET_GAME_NONE;
     }
     if (!adopted) {

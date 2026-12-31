@@ -6,7 +6,7 @@ This derivative has its own three-page UI in `main/pet_main.c`. It reuses the bo
 
 The six Pokémon families have 12 growth levels, with species changes at levels 5 and 9. Artwork is generated into four 120×120 ARGB8888 frames per species in Flash. The 16/20px Noto CJK subsets cover the UI strings; the OFL and generation inventory live in the parent project.
 
-The pure model rejects stale sequence numbers and decreasing totals or levels. Token counters are decimal strings parsed to uint64. Duplicate snapshots only receive an ACK. Two versioned CRC-protected NVS slots retain the most recent state with a ten-second write interval.
+The pure model rejects stale sequence numbers and decreasing totals. Token counters are decimal strings parsed to uint64. Duplicate snapshots only receive an ACK. Two versioned CRC-protected NVS slots retain the most recent state with a ten-second write interval.
 
 `status` reads state and heap usage. `capture` streams the board's actual RGB565 flush buffers one RLE row at a time without allocating a full frame. Captured pixels establish software rendering, not physical panel or button acceptance.
 
@@ -43,3 +43,11 @@ Long OK enters/exits settings. UP/DOWN move through quota, partner details, brig
 Microphone threshold tiers are low=max(120, floor×2+40), medium=max(160, floor×2.5+60), and high=max(200, floor×3+80). Low is more sensitive and remains the default. Changing tiers clears partial onset confirmation and waits for quiet input before rearming. Sampling, two-block confirmation, cooldown and audio privacy remain unchanged.
 
 Both choices apply immediately and are committed from the application worker outside LVGL locks to a separate NVS preferences blob. Missing/invalid settings use defaults; failed writes show a retry state. Host snapshots, adoption, Token counters and BLE keys do not overwrite these settings.
+
+## Slow growth, screen standby and compact header (0.5.0)
+
+The fixed thresholds are 0, 0.25B, 0.5B, 0.75B, 1B, 3.25B, 5.5B, 7.75B, 10B, 40B, 70B and 100B (B=1,000,000,000 Tokens). First form lasts below 1B, second form spans 1B to below 10B, third form starts at 10B, and level 12 requires 100B. The host migrates the old schedule once without changing intake, adoption, epoch, source baselines or connection settings. Firmware recomputes level/progress from total on startup and snapshots, including offline saves.
+
+Long OK settings now include screen standby: 5 minutes, 30 minutes (default), or never. Legacy two-byte brightness/microphone preferences keep both values and gain the default standby option. Only button activity resets the monotonic idle clock; background synchronization and sound do not. The worker turns off the backlight and panel output and asks the microphone worker to suspend codec/I2S, while MCU, USB, BLE and saves continue. Any PRESS immediately wakes the display at the selected brightness and consumes the associated click/double/long gesture. Microphone wake restores its format and recalibrates the noise floor.
+
+Lifetime intake is now a small coin icon plus K/M/B/T/P/E value directly left of the battery; the line below the pet contains only today's intake. Full counters remain available in details/the host. USB-only idle_test diagnostics exercise the same timeout/power path using up to 30 minutes of simulated idle; BLE refuses that diagnostic. These checks establish device control and persistence, not measured battery current or elapsed 30-minute wall-clock acceptance.

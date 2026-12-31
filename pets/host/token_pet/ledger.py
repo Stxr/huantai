@@ -10,8 +10,10 @@ import threading
 import uuid
 from zoneinfo import ZoneInfo
 
-DEFAULT_THRESHOLDS = [0, 1_000_000, 3_000_000, 6_000_000, 10_000_000, 20_000_000,
-                      40_000_000, 80_000_000, 140_000_000, 240_000_000, 400_000_000, 650_000_000]
+GROWTH_RULES_VERSION = 2
+DEFAULT_THRESHOLDS = [0, 250_000_000, 500_000_000, 750_000_000, 1_000_000_000,
+                      3_250_000_000, 5_500_000_000, 7_750_000_000, 10_000_000_000,
+                      40_000_000_000, 70_000_000_000, 100_000_000_000]
 MAX_LINE = 4 * 1024 * 1024
 
 
@@ -55,6 +57,14 @@ class Ledger:
                 self.set('source', 'local')
                 self.set('seq', 1)
                 self.set('thresholds', DEFAULT_THRESHOLDS)
+                self.set('growth_rules_version', GROWTH_RULES_VERSION)
+            if self.get('growth_rules_version') != GROWTH_RULES_VERSION:
+                # Rebalance the existing save without resetting intake, adoption,
+                # source cursors, epoch or the owner's connection configuration.
+                self.set('thresholds', DEFAULT_THRESHOLDS)
+                self.set('highest_level', 1)
+                self.set('growth_rules_version', GROWTH_RULES_VERSION)
+                self.set('seq', self.get('seq') + 1)
 
     def get(self, key, default=None):
         row = self.db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
@@ -81,8 +91,8 @@ class Ledger:
                     else:
                         self.set('local_initialized', False)
             if thresholds is not None:
-                if len(thresholds) != 12 or thresholds[0] != 0 or any(integer(x) is None for x in thresholds) or any(a >= b for a, b in zip(thresholds, thresholds[1:])):
-                    raise ValueError('Twelve strictly increasing thresholds required')
+                if thresholds != DEFAULT_THRESHOLDS:
+                    raise ValueError('Growth uses the fixed 1B / 10B / 100B schedule')
                 self.set('thresholds', thresholds)
             self.set('seq', self.get('seq') + 1)
 
@@ -267,11 +277,11 @@ class Ledger:
             today = self.db.execute('SELECT COALESCE(SUM(tokens),0) FROM meals WHERE date=?', (date,)).fetchone()[0]
             food = [dict(row) for row in self.db.execute('SELECT model,SUM(tokens) AS tokens FROM meals WHERE date=? GROUP BY model ORDER BY tokens DESC', (date,))]
             thresholds = self.get('thresholds')
-            level = max(self.get('highest_level', 1), max(i + 1 for i, threshold in enumerate(thresholds) if total >= threshold))
+            level = max(i + 1 for i, threshold in enumerate(thresholds) if total >= threshold)
             self.set('highest_level', level)
             low = thresholds[level - 1]
             high = thresholds[level] if level < 12 else low
-            progress = 100 if level == 12 else max(0, min(100, int(100 * (total - low) / (high - low))))
+            progress = 100 if level == 12 else max(0, min(100, 100 * (total - low) // (high - low)))
             return {'epoch': self.get('epoch'), 'seq': self.get('seq'), 'date': date,
                     'timezone': self.get('timezone'), 'transport': self.get('transport','auto'), 'source': self.get('source'), 'family': self.get('family'),
                     'adopted': self.get('adopted', False), 'level': level, 'progress': progress, 'tokens_today': today, 'pet_tokens_total': total,

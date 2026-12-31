@@ -4,6 +4,24 @@
 #include <stddef.h>
 #include <string.h>
 
+static const uint64_t s_thresholds[12]={0,250000000ULL,500000000ULL,750000000ULL,
+    1000000000ULL,3250000000ULL,5500000000ULL,7750000000ULL,10000000000ULL,
+    40000000000ULL,70000000000ULL,100000000000ULL};
+
+unsigned pet_growth_level(uint64_t total)
+{
+    unsigned level=1;
+    while (level<12 && total>=s_thresholds[level]) level++;
+    return level;
+}
+
+unsigned pet_growth_progress(uint64_t total)
+{
+    unsigned level=pet_growth_level(total);
+    if (level==12) return 100;
+    return (unsigned)((total-s_thresholds[level-1])*100/(s_thresholds[level]-s_thresholds[level-1]));
+}
+
 bool pet_parse_u64(const char *text, uint64_t *value)
 {
     if (!text || !*text || !value) return false;
@@ -36,8 +54,12 @@ pet_result_t pet_apply(pet_state_t *state, const pet_state_t *incoming)
         if (state->adopted && (!incoming->adopted || incoming->family != state->family)) return PET_REJECTED;
         if (incoming->seq < state->seq) return PET_REJECTED;
         if (incoming->seq == state->seq) return PET_DUPLICATE;
-        if (incoming->total < state->total || incoming->level < state->level) return PET_REJECTED;
+        if (incoming->total < state->total) return PET_REJECTED;
     }
     *state = *incoming;
+    // The device also uses the current schedule, including while the host is
+    // upgrading or when an older snapshot carries the previous fast levels.
+    state->level=(uint8_t)pet_growth_level(state->total);
+    state->progress=(uint8_t)pet_growth_progress(state->total);
     return PET_APPLIED;
 }

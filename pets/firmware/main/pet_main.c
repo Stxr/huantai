@@ -10,6 +10,8 @@
 #include "pet_stream.h"
 #include "pet_game.h"
 #include "pet_sound.h"
+#include "pet_idle.h"
+#include "esp_lcd_panel_ops.h"
 #include "esp_random.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
@@ -43,19 +45,21 @@ static int64_t s_companion_at, s_action_at;
 static char s_action[512], s_request[33];
 static uint32_t s_action_counter, s_boot_id;
 static lv_obj_t *s_settings[PET_SETTINGS_COUNT], *s_session_rows[3], *s_session_titles[3], *s_session_sources[3], *s_hint;
-static lv_obj_t *s_tier_rows[2][PET_TIER_COUNT], *s_preferences_status[2];
+static lv_obj_t *s_tier_rows[3][PET_TIER_COUNT], *s_preferences_status[3];
 static pet_preferences_t s_preferences;
+static pet_idle_t s_idle;
+static bool s_display_sleep_ok=true, s_mic_suspend_requested;
 static bool s_preferences_dirty, s_preferences_save_ok=true;
 static int64_t s_preferences_saved_at;
 static lv_obj_t *s_quota_title, *s_quota_bar, *s_reference_mark, *s_quota_today, *s_quota_reset, *s_quota_date, *s_quota_source;
-static lv_obj_t *s_title, *s_status, *s_battery, *s_battery_fill, *s_home, *s_food, *s_sessions, *s_image, *s_level, *s_bar, *s_today, *s_food_text, *s_journey, *s_evolve;
+static lv_obj_t *s_title, *s_status, *s_token_total, *s_battery, *s_battery_fill, *s_home, *s_food, *s_sessions, *s_image, *s_level, *s_bar, *s_today, *s_food_text, *s_journey, *s_evolve;
 static int s_battery_soc=-1;
 static bool s_battery_ready;
 static int64_t s_battery_at;
 static int64_t s_evolve_until;
 static int64_t s_jump_at, s_last_status_ui;
 static int s_jump_offset;
-typedef struct { bool ready; uint8_t threshold_tier; uint16_t rms, floor, peak, threshold; uint32_t blocks, onsets, stack_free; } mic_status_t;
+typedef struct { bool ready, suspended; uint8_t threshold_tier; uint16_t rms, floor, peak, threshold; uint32_t blocks, onsets, stack_free; } mic_status_t;
 static mic_status_t s_mic;
 static uint8_t s_mic_threshold_tier;
 static portMUX_TYPE s_mic_lock=portMUX_INITIALIZER_UNLOCKED;
@@ -149,12 +153,12 @@ static void show_page(void)
 {
     lv_obj_add_flag(s_home, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_food, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_sessions, LV_OBJ_FLAG_HIDDEN);
     for (unsigned i=0;i<PET_SETTINGS_COUNT;i++) lv_obj_add_flag(s_settings[i],LV_OBJ_FLAG_HIDDEN);
-    s_page = s_game.settings ? 3+s_game.settings_page : s_view.adopted ? s_game.page : 7;
-    if (s_page==0 || s_page==7) lv_obj_add_flag(s_title,LV_OBJ_FLAG_HIDDEN);
+    s_page = s_game.settings ? 3+s_game.settings_page : s_view.adopted ? s_game.page : 3+PET_SETTINGS_COUNT;
+    if (s_page==0 || s_page==3+PET_SETTINGS_COUNT) lv_obj_add_flag(s_title,LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(s_title,LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_game.settings ? s_settings[s_game.settings_page] : !s_view.adopted || s_page==0 ? s_home : s_page==1 ? s_sessions : s_food, LV_OBJ_FLAG_HIDDEN);
     if (s_game.settings) {
-        const char *titles[PET_SETTINGS_COUNT]={"换台额度进度","伙伴与连接详情","屏幕亮度","麦克风触发门槛"};
+        const char *titles[PET_SETTINGS_COUNT]={"换台额度进度","伙伴与连接详情","屏幕亮度","麦克风触发门槛","息屏待机时间"};
         lv_label_set_text(s_title,titles[s_game.settings_page]);
     }
     else if (s_view.adopted && s_page==1) lv_label_set_text(s_title,"最近三个会话");
@@ -164,8 +168,8 @@ static void show_page(void)
 
 static void preferences_ui(void)
 {
-    for (unsigned setting=0;setting<2;setting++) {
-        unsigned selected=setting ? s_preferences.mic_threshold : s_preferences.brightness;
+    for (unsigned setting=0;setting<3;setting++) {
+        unsigned selected=setting==2 ? s_preferences.standby : setting ? s_preferences.mic_threshold : s_preferences.brightness;
         for (unsigned tier=0;tier<PET_TIER_COUNT;tier++) {
             lv_obj_set_style_bg_color(s_tier_rows[setting][tier],lv_color_hex(tier==selected ? 0xE9F0D9 : 0xF1F4EA),0);
             lv_obj_set_style_border_color(s_tier_rows[setting][tier],lv_color_hex(tier==selected ? 0x527447 : 0xD8E2C9),0);
@@ -210,8 +214,10 @@ static void update_ui(void)
     if (s_view.adopted) {
         lv_label_set_text_fmt(s_level,"%s · Lv.%u/12",current->name_zh,s_view.level); lv_obj_remove_flag(s_bar,LV_OBJ_FLAG_HIDDEN); lv_bar_set_value(s_bar,s_view.progress,LV_ANIM_OFF);
         char inline_today[24],inline_total[24]; compact_inline(s_view.today,inline_today,sizeof(inline_today)); compact_inline(s_view.total,inline_total,sizeof(inline_total));
-        lv_label_set_text_fmt(s_today,"%s %s · 累计 %s",s_view.account_source ? "今日入账" : "今日摄入",inline_today,inline_total);
+        lv_label_set_text_fmt(s_today,"%s %s Token",s_view.account_source ? "今日入账" : "今日摄入",inline_today);
+        lv_label_set_text(s_token_total,inline_total);
     } else {
+        lv_label_set_text(s_token_total,"0");
         lv_label_set_text(s_level,s_game.confirm ? "确认领养？之后不能更换" : "选择你的初始伙伴"); lv_obj_add_flag(s_bar,LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(s_today,s_game.confirm ? "再单击OK，开始饲养" : "单击OK，查看领养确认");
     }
@@ -242,6 +248,7 @@ static void update_ui(void)
 static void animate(lv_timer_t *timer)
 {
     (void)timer; int64_t now=esp_timer_get_time();
+    if (s_idle.asleep) return;
     uint32_t elapsed=s_jump_at ? (uint32_t)((now-s_jump_at)/1000) : 480;
     unsigned frame=elapsed<480 ? elapsed/120 : 0;
     int offset=pet_sound_hop(elapsed);
@@ -264,8 +271,17 @@ static void build_ui(void)
 {
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_hex(0xF7F8EE), 0); lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-    s_status=label(screen,"离线",20,16,78,&pet_font_16);
-    s_battery=label(screen,"--%",140,16,55,&pet_font_16);
+    s_status=label(screen,"离线",20,16,43,&pet_font_16);
+    lv_obj_t *token_icon=lv_obj_create(screen);
+    lv_obj_set_pos(token_icon,66,21); lv_obj_set_size(token_icon,12,12);
+    lv_obj_remove_flag(token_icon,LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_style_pad_all(token_icon,0,0);
+    lv_obj_set_style_radius(token_icon,LV_RADIUS_CIRCLE,0); lv_obj_set_style_border_width(token_icon,2,0);
+    lv_obj_set_style_border_color(token_icon,lv_color_hex(0xBA913E),0); lv_obj_set_style_bg_opa(token_icon,LV_OPA_TRANSP,0);
+    lv_obj_t *token_dot=lv_obj_create(token_icon); lv_obj_set_pos(token_dot,2,2); lv_obj_set_size(token_dot,4,4);
+    lv_obj_remove_flag(token_dot,LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_style_border_width(token_dot,0,0);
+    lv_obj_set_style_radius(token_dot,LV_RADIUS_CIRCLE,0); lv_obj_set_style_bg_color(token_dot,lv_color_hex(0xBA913E),0);
+    s_token_total=label(screen,"0",81,16,62,&pet_font_16);
+    s_battery=label(screen,"--%",146,16,49,&pet_font_16);
     lv_obj_set_style_text_align(s_battery,LV_TEXT_ALIGN_RIGHT,0);
     lv_obj_t *battery_frame=lv_obj_create(screen);
     lv_obj_set_pos(battery_frame,199,20); lv_obj_set_size(battery_frame,22,11);
@@ -290,7 +306,7 @@ static void build_ui(void)
     s_level = label(s_home, "成长 1 / 12", 14, 192, 212, &pet_font_16);
     s_bar = lv_bar_create(s_home); lv_obj_set_pos(s_bar, 14, 214); lv_obj_set_size(s_bar, 212, 6);
     lv_obj_set_style_bg_color(s_bar, lv_color_hex(0xD8E2C9), LV_PART_MAIN); lv_obj_set_style_bg_color(s_bar, lv_color_hex(0x527447), LV_PART_INDICATOR);
-    s_today = label(s_home, "今日摄入 0 · 累计 0", 14, 224, 212, &pet_font_16);
+    s_today = label(s_home, "今日摄入 0 Token", 14, 224, 212, &pet_font_16);
     s_food_text = label(s_food, "等待主机同步", 18, 8, 204, &pet_font_16); lv_obj_set_height(s_food_text, 190); lv_label_set_long_mode(s_food_text, LV_LABEL_LONG_WRAP);
     for (unsigned i=0;i<3;i++) {
         s_session_rows[i]=lv_obj_create(s_sessions); lv_obj_set_pos(s_session_rows[i],12,2+67*i); lv_obj_set_size(s_session_rows[i],216,64);
@@ -306,18 +322,20 @@ static void build_ui(void)
     s_quota_date=label(s_settings[0],"",14,127,212,&pet_font_16); s_quota_source=label(s_settings[0],"",14,163,212,&pet_font_16); lv_obj_set_height(s_quota_source,40); lv_label_set_long_mode(s_quota_source,LV_LABEL_LONG_WRAP);
     s_journey=label(s_settings[1],"",14,4,212,&pet_font_16); lv_obj_set_height(s_journey,205); lv_label_set_long_mode(s_journey,LV_LABEL_LONG_WRAP);
     const char *tiers[PET_TIER_COUNT]={"低","中","高"};
-    for (unsigned setting=0;setting<2;setting++) {
+    const char *standby_options[PET_STANDBY_COUNT]={"5分钟息屏","30分钟息屏","永不息屏"};
+    for (unsigned setting=0;setting<3;setting++) {
         for (unsigned tier=0;tier<PET_TIER_COUNT;tier++) {
             lv_obj_t *row=lv_obj_create(s_settings[2+setting]); s_tier_rows[setting][tier]=row;
             lv_obj_set_pos(row,14,4+tier*50); lv_obj_set_size(row,212,44);
             lv_obj_set_style_pad_all(row,0,0); lv_obj_set_style_radius(row,9,0);
             lv_obj_set_style_border_width(row,1,0); lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
             char text[40];
-            if (setting) snprintf(text,sizeof(text),"%s门槛",tiers[tier]);
+            if (setting==2) snprintf(text,sizeof(text),"%s",standby_options[tier]);
+            else if (setting) snprintf(text,sizeof(text),"%s门槛",tiers[tier]);
             else snprintf(text,sizeof(text),"%s  %u%%",tiers[tier],pet_brightness_percent(tier));
             label(row,text,14,7,180,&pet_font_20);
         }
-        label(s_settings[2+setting],setting ? "低门槛更灵敏" : "默认中档，柔和省电",14,162,212,&pet_font_16);
+        label(s_settings[2+setting],setting==2 ? "默认30分钟，任意键唤醒" : setting ? "低门槛更灵敏" : "默认中档，柔和省电",14,162,212,&pet_font_16);
         s_preferences_status[setting]=label(s_settings[2+setting],"",14,187,212,&pet_font_16);
     }
     s_evolve = label(screen, "进化了！", 50, 132, 140, &pet_font_20); lv_obj_set_style_text_align(s_evolve, LV_TEXT_ALIGN_CENTER, 0);
@@ -330,7 +348,7 @@ static void build_ui(void)
 static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *user)
 {
     (void)user;
-    if (event != BSP_BTN_CLICK && event != BSP_BTN_DOUBLE && event != BSP_BTN_LONG) return;
+    if (event != BSP_BTN_PRESS && event != BSP_BTN_CLICK && event != BSP_BTN_DOUBLE && event != BSP_BTN_LONG) return;
     app_event_t item = {.kind = 2, .button = button, .event = event};
     if (s_queue) (void)xQueueSend(s_queue, &item, 0);
 }
@@ -338,7 +356,7 @@ static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *user)
 static void status(bool bluetooth)
 {
     mic_status_t mic=mic_status();
-    char response[1200];
+    char response[1536];
     snprintf(response, sizeof(response), "{\"v\":1,\"type\":\"state\",\"epoch\":\"%s\",\"seq\":%" PRIu64 ",\"level\":%u,\"family\":%u,\"species_id\":%u,\"tokens_today\":\"%" PRIu64 "\",\"pet_tokens_total\":\"%" PRIu64 "\",\"saved\":%s,\"free_heap\":%u,\"page\":%u,\"ble_connected\":%s,\"ble_authenticated\":%s,\"adopted\":%s,\"session_count\":%u,\"quota_valid\":%s,\"pending_action\":%s}\n",
         s_state.epoch, s_state.seq, s_state.level, s_state.family, pet_species(s_state.family, s_state.level), s_state.today, s_state.total,
         s_have_save && s_save_ok && !s_dirty ? "true" : "false", (unsigned)esp_get_free_heap_size(), s_page, pet_ble_connected() ? "true" : "false", pet_ble_authenticated() ? "true" : "false", s_state.adopted ? "true" : "false",s_companion.session_count,s_companion.quota_valid ? "true" : "false",s_game.pending ? "true" : "false");
@@ -348,6 +366,8 @@ static void status(bool bluetooth)
     if (used>=2) snprintf(response+used-2,sizeof(response)-used+2,",\"battery_percent\":%d,\"brightness_tier\":%u,\"brightness_percent\":%u,\"mic_threshold_tier\":%u,\"mic_active_tier\":%u,\"mic_threshold_rms\":%u,\"preferences_saved\":%s}\n",s_battery_soc,s_preferences.brightness,pet_brightness_percent(s_preferences.brightness),s_preferences.mic_threshold,mic.threshold_tier,mic.threshold,!s_preferences_dirty && s_preferences_save_ok ? "true" : "false");
     used=strlen(response);
     if (used>=2) snprintf(response+used-2,sizeof(response)-used+2,",\"brightness_pwm_percent\":%d}\n",bsp_display_backlight_percent());
+    used=strlen(response);
+    if (used>=2) snprintf(response+used-2,sizeof(response)-used+2,",\"standby_option\":%u,\"standby_timeout_ms\":%" PRIu32 ",\"screen_asleep\":%s,\"display_sleep_ok\":%s,\"mic_suspended\":%s,\"idle_ms\":%" PRIu64 "}\n",s_preferences.standby,pet_standby_timeout_ms(s_preferences.standby),s_idle.asleep ? "true" : "false",s_display_sleep_ok ? "true" : "false",mic.suspended ? "true" : "false",(uint64_t)esp_timer_get_time()/1000-s_idle.last_activity_ms);
     reply(bluetooth, response);
 }
 
@@ -395,7 +415,26 @@ static void microphone_task(void *argument)
     esp_err_t result=bsp_audio_init();
     if (result==ESP_OK) result=bsp_audio_set_format(16000,16,1);
     if (result==ESP_OK) bsp_audio_set_volume(0);
+    bool suspended=false;
     while (result==ESP_OK) {
+        portENTER_CRITICAL(&s_mic_lock);
+        bool suspend_requested=s_mic_suspend_requested;
+        portEXIT_CRITICAL(&s_mic_lock);
+        if (suspend_requested) {
+            if (!suspended) {
+                result=bsp_audio_sleep();
+                if (result!=ESP_OK) break;
+                suspended=true; memset(&detector,0,sizeof(detector));
+                portENTER_CRITICAL(&s_mic_lock); s_mic.suspended=true; portEXIT_CRITICAL(&s_mic_lock);
+            }
+            vTaskDelay(pdMS_TO_TICKS(100)); continue;
+        }
+        if (suspended) {
+            result=bsp_audio_wake();
+            if (result!=ESP_OK) break;
+            suspended=false;
+            portENTER_CRITICAL(&s_mic_lock); s_mic.suspended=false; portEXIT_CRITICAL(&s_mic_lock);
+        }
         result=bsp_audio_read(pcm,sizeof(pcm));
         if (result!=ESP_OK) break;
         uint16_t rms=pet_sound_rms(pcm,320);
@@ -427,6 +466,24 @@ static void microphone_task(void *argument)
     vTaskDelete(NULL);
 }
 
+// Called by the game worker while holding LVGL's lock; never from callbacks.
+// Keep the MCU/USB/BLE alive so intake can still be synchronized while dark.
+static void display_sleep(bool asleep)
+{
+    if (asleep) {
+        bsp_display_backlight(0);
+        s_display_sleep_ok=esp_lcd_panel_disp_on_off(bsp_display_panel(),false)==ESP_OK;
+        s_jump_at=0;
+    } else {
+        s_display_sleep_ok=esp_lcd_panel_disp_on_off(bsp_display_panel(),true)==ESP_OK;
+        lv_obj_invalidate(lv_screen_active());
+        bsp_display_backlight(pet_brightness_percent(s_preferences.brightness));
+    }
+    portENTER_CRITICAL(&s_mic_lock);
+    s_mic_suspend_requested=asleep;
+    portEXIT_CRITICAL(&s_mic_lock);
+}
+
 static void app_task(void *argument)
 {
     (void)argument; app_event_t event;
@@ -451,10 +508,13 @@ static void app_task(void *argument)
                     reply(event.bluetooth, ack);
                 } else reply(event.bluetooth, "{\"v\":1,\"type\":\"error\",\"code\":\"snapshot_rejected\"}\n");
             } else if (event.kind == 2 && bsp_lvgl_lock(1000)) {
-                pet_game_action_t action=pet_game_press(&s_game,event.button,event.event,s_state.adopted,s_companion.session_count);
-                bool preferences_changed=action==PET_GAME_BRIGHTNESS || action==PET_GAME_MIC_THRESHOLD;
+                bool was_asleep=s_idle.asleep;
+                bool accept=pet_idle_input(&s_idle,event.button,event.event,(uint64_t)esp_timer_get_time()/1000);
+                if (was_asleep) display_sleep(false);
+                pet_game_action_t action=accept ? pet_game_press(&s_game,event.button,event.event,s_state.adopted,s_companion.session_count) : PET_GAME_NONE;
+                bool preferences_changed=action==PET_GAME_BRIGHTNESS || action==PET_GAME_MIC_THRESHOLD || action==PET_GAME_STANDBY;
                 if (preferences_changed) {
-                    uint8_t *tier=action==PET_GAME_BRIGHTNESS ? &s_preferences.brightness : &s_preferences.mic_threshold;
+                    uint8_t *tier=action==PET_GAME_STANDBY ? &s_preferences.standby : action==PET_GAME_BRIGHTNESS ? &s_preferences.brightness : &s_preferences.mic_threshold;
                     *tier=(*tier+1)%PET_TIER_COUNT;
                     s_preferences_dirty=true; s_preferences_save_ok=true;
                     portENTER_CRITICAL(&s_mic_lock);
@@ -481,7 +541,8 @@ static void app_task(void *argument)
                 bsp_lvgl_unlock();
             } else if (event.kind == 3) status(event.bluetooth);
             else if (event.kind==8 && bsp_lvgl_lock(1000)) {
-                s_jump_at=esp_timer_get_time(); bsp_lvgl_unlock();
+                if (!s_idle.asleep) s_jump_at=esp_timer_get_time();
+                bsp_lvgl_unlock();
             } else if (event.kind==9 && bsp_lvgl_lock(1000)) {
                 update_ui(); bsp_lvgl_unlock();
             }
@@ -490,6 +551,16 @@ static void app_task(void *argument)
                 bool ok = pet_ble_provision(event.key);
                 transmit(ok ? "{\"v\":1,\"type\":\"ble_provisioned\"}\n" : "{\"v\":1,\"type\":\"error\",\"code\":\"ble_provision_failed\"}\n");
             }
+            else if (event.kind==10 && bsp_lvgl_lock(1000)) {
+                // USB-only diagnostic ages the policy clock without changing
+                // the preference or waiting 30 minutes during acceptance.
+                if (pet_idle_poll(&s_idle,s_preferences.standby,s_idle.last_activity_ms+event.control.elapsed_ms)) display_sleep(true);
+                bsp_lvgl_unlock(); status(false);
+            }
+        }
+        if (bsp_lvgl_lock(1000)) {
+            if (pet_idle_poll(&s_idle,s_preferences.standby,(uint64_t)esp_timer_get_time()/1000)) display_sleep(true);
+            bsp_lvgl_unlock();
         }
         if (s_game.pending && *s_action && esp_timer_get_time()-s_action_at > 2000000) {
             bool online=s_received_tick && xTaskGetTickCount()-s_received_tick < pdMS_TO_TICKS(15000);
@@ -520,7 +591,7 @@ static void submit(const char *line, size_t length, bool bluetooth)
     app_event_t event = {.bluetooth = bluetooth};
     pet_message_t message = pet_decode_extended(line, length, &event.snapshot, event.key, &event.companion, &event.control);
     event.kind = message == PET_MESSAGE_SNAPSHOT ? 1 : message == PET_MESSAGE_STATUS ? 3 :
-        !bluetooth && message == PET_MESSAGE_CAPTURE ? 4 : !bluetooth && message == PET_MESSAGE_BLE_KEY ? 5 : message == PET_MESSAGE_COMPANION ? 6 : message == PET_MESSAGE_RESULT ? 7 : !bluetooth && message == PET_MESSAGE_INPUT ? 2 : 0;
+        !bluetooth && message == PET_MESSAGE_CAPTURE ? 4 : !bluetooth && message == PET_MESSAGE_BLE_KEY ? 5 : message == PET_MESSAGE_COMPANION ? 6 : message == PET_MESSAGE_RESULT ? 7 : !bluetooth && message == PET_MESSAGE_INPUT ? 2 : !bluetooth && message==PET_MESSAGE_IDLE_TEST ? 10 : 0;
     if (message==PET_MESSAGE_INPUT) { event.button=event.control.button; event.event=event.control.event; }
     if (!event.kind || xQueueSend(s_queue, &event, 0) != pdTRUE)
         reply(bluetooth, "{\"v\":1,\"type\":\"error\",\"code\":\"invalid_or_busy\"}\n");
@@ -532,7 +603,7 @@ static void usb_task(void *argument)
     (void)argument; uint8_t bytes[128]; int64_t last_hello = 0;
     for (;;) {
         if (esp_timer_get_time() - last_hello > 2000000) {
-            transmit("{\"v\":1,\"type\":\"hello\",\"app\":\"token-pet\",\"firmware\":\"0.4.2\",\"width\":240,\"height\":320,\"ble\":true,\"mic\":true}\n"); last_hello = esp_timer_get_time();
+            transmit("{\"v\":1,\"type\":\"hello\",\"app\":\"token-pet\",\"firmware\":\"0.5.0\",\"width\":240,\"height\":320,\"ble\":true,\"mic\":true}\n"); last_hello = esp_timer_get_time();
         }
         int received = usb_serial_jtag_read_bytes(bytes, sizeof(bytes), pdMS_TO_TICKS(100));
         if (received > 0) pet_stream_feed(&s_usb_stream, bytes, (size_t)received, usb_line, NULL);
@@ -544,6 +615,9 @@ void app_main(void)
     memset(&s_state, 0, sizeof(s_state)); s_state.level = 1;
     esp_err_t nvs_error = nvs_flash_init();
     if (nvs_error == ESP_OK) s_have_save = pet_store_load(&s_state); else s_save_ok = false;
+    unsigned level=pet_growth_level(s_state.total),progress=pet_growth_progress(s_state.total);
+    s_dirty=s_have_save && (level!=s_state.level || progress!=s_state.progress);
+    s_state.level=(uint8_t)level; s_state.progress=(uint8_t)progress;
     (void)pet_store_preferences_load(&s_preferences);
     s_mic_threshold_tier=s_preferences.mic_threshold;
     s_game.choice=s_state.family; s_boot_id=esp_random();
@@ -557,6 +631,7 @@ void app_main(void)
     s_battery_ready=bsp_battery_init()==ESP_OK;
     if (s_battery_ready) s_battery_soc=bsp_battery_soc();
     s_battery_at=esp_timer_get_time();
+    s_idle.last_activity_ms=(uint64_t)esp_timer_get_time()/1000;
     if (!bsp_lvgl_lock(1000)) return;
     build_ui(); lv_display_add_event_cb(s_display, capture_flush, LV_EVENT_FLUSH_START, NULL); bsp_lvgl_unlock(); bsp_display_backlight(pet_brightness_percent(s_preferences.brightness));
     ESP_ERROR_CHECK(bsp_button_init(on_button, NULL));

@@ -10,6 +10,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'host'));sys.path.insert(0,str(ROOT/'scripts'))
 from token_pet.serial_link import SerialLink
+from token_pet.ledger import DEFAULT_THRESHOLDS
 from probe_hardware import discover
 class Device:
     def __init__(self):
@@ -69,12 +70,12 @@ def main():
             for family,chain in enumerate(((4,5,6),(172,25,26),(1,2,3),(7,8,9),(147,148,149),(92,93,94))):
                 epoch=f'{family+1:032x}'
                 for level in range(1,13):
-                    packet={'v':1,'type':'snapshot','epoch':epoch,'seq':level,'date':'2026-10-06','family':family,'level':level,'progress':25,'source':'local','tokens_today':str(level*100),'pet_tokens_total':str(level*100),'food':[{'model':'test-model','tokens':str(level*100)}]}
+                    packet={'v':1,'type':'snapshot','epoch':epoch,'seq':level,'date':'2026-10-06','family':family,'level':level,'progress':25,'source':'local','tokens_today':str(DEFAULT_THRESHOLDS[level-1]),'pet_tokens_total':str(DEFAULT_THRESHOLDS[level-1]),'food':[{'model':'test-model','tokens':str(DEFAULT_THRESHOLDS[level-1])}]}
                     d.send(packet);d.wait('ack',lambda m:m.get('epoch')==epoch and m.get('seq')==level)
-                    state=d.state();assert state['species_id']==chain[(level-1)//4] and state['level']==level and state['pet_tokens_total']==str(level*100)
+                    state=d.state();assert state['species_id']==chain[(level-1)//4] and state['level']==level and state['pet_tokens_total']==str(DEFAULT_THRESHOLDS[level-1])
                     mappings.append([family,level,state['species_id']])
                 d.send(packet);d.wait('ack',lambda m:m.get('epoch')==epoch and m.get('seq')==12)
-                assert d.state()['pet_tokens_total']=='1200'
+                assert d.state()['pet_tokens_total']==str(DEFAULT_THRESHOLDS[-1])
                 bad=dict(packet,seq=11);d.send(bad);d.wait('error',lambda m:m.get('code')=='snapshot_rejected')
                 assert d.state()['seq']==12
             result['growth_mappings']=mappings;result['duplicate_and_old_seq']='PASS'
